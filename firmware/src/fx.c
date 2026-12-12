@@ -807,6 +807,10 @@ static __attribute__((noinline)) void track_insert(track_t *t, int32_t *b, uint3
 /* one block of the whole mix (shared with hostsim.c): events -> each part (with its modulation matrix)
  * -> dist -> INSERT -> SLICER -> level / pan / sends -> buses -> master; out: stereo Q15 */
 static void events_block(uint32_t n);                    /* seq.c */
+#ifdef EQUATOR
+static void eq_track_fx(track_t *t, int32_t *b, uint32_t n);   /* EQUATOR: the track's Comp, EQ, Tremolo (eq_fx.c) */
+static void eq_master_fx(int32_t *l, int32_t *r, int32_t *wet, uint32_t n);   /* EQUATOR: the Mixer's Master */
+#endif
 #if FELUCCA_CPU2
 static int32_t wet[CTL];                                 /* (the dry mix and the sends: mx[0], above) */
 #else
@@ -873,6 +877,9 @@ static const uint16_t ENG_VCOST[NENGINES] = {163, FELUCCA_FM4 ? 181 : 0, 162, 67
 #if FELUCCA_ADPCM
                                              168,      /* ADPCM (ORGAN, 1693 instructions / sample at 8 notes) */
 #endif
+#ifdef EQUATOR
+                                             160,      /* EQUATOR (a guess: not measured) */
+#endif
 };
 #endif
 
@@ -911,6 +918,9 @@ static void mix_part(track_t *t, uint32_t n SM_DECL)
         if (t->p[P_ITYPE] | t->ins_run)
             track_insert(t, b, n);                      /* the INSERT (1.5): off, nothing */
         slicer_track(t, b, n);                          /* slicer.c: before the level, pan and sends */
+#ifdef EQUATOR
+        eq_track_fx(t, b, n);
+#endif
         if ((pf.mute >> (t - trk)) & 1u)
             perf_mute((uint32_t)(t - trk), b, n);       /* perform.c: a black key in the FX layer */
     }
@@ -1074,6 +1084,10 @@ static void mix_block(int32_t *out, uint32_t n)
         rev_side_mix(mix_l, mix_r, n);                  /* HALL: stereo */
     if (scope_mix)
         scope_take_mix(n);
+#ifdef EQUATOR
+    eq_master_fx(mix_l, mix_r, wet, n);                 /* (wet summed in: 0 after; before the FX layer's path, which
+                                                         * ECHO / REV THROW take: our Echo throw and Wash) */
+#endif
     if (perf) {
         perf_master(out, n);
         return;

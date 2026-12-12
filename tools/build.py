@@ -100,7 +100,16 @@ def generate():
     for old in ("felucca_font.h", "felucca_icons.h"):     # headers of the bitmap font and icon atlas
         (GEN / old).unlink(missing_ok=True)
     tools = SRC / "tools"
+    it = SRC / "assets" / "fonts" / "InterTight[wght].ttf"
     cmds = [[tools / "gen_aa_font.py", GEN / "ui_fonts.h", "--preset", "inter-tight"],
+            # EQUATOR's faces (src/eq_ui.c): the prototype's sizes. EQT titles, EQB body (+ x), EQK the labels
+            # shown while HOME is held, EQD the encoder badges (1-4 A P S), EQP the part letters on the blocks
+            [tools / "gen_aa_font.py", GEN / "eq_fonts.h", "--huff", "EQT,EQK,EQP",
+             "--face", f"EQT={it}@400:20:32-126", "--face", f"EQB={it}@400:16:32-126+0xD7,0xBC,0xBD,0xBE",
+             "--face", f"EQK={it}@600:13:32-126+0xD7", "--face", f"EQD={it}@700:11:48-52+0x41,0x50,0x53",
+             "--face", f"EQP={it}@700:20:65-72+0x2B,0x2D,0x30"],
+            [tools / "gen_eq_tables.py", GEN / "eq_tables.h"],   # EQUATOR's track effects (src/eq_fx.c)
+            [tools / "gen_eq_patches.py", GEN / "eq_patches.h"],   # EQUATOR's instruments (src/eq_eng.c)
             [tools / "gen_aa_icons.py", GEN / "ui_icons.h"],
             [tools / "gen_aa_keycaps.py", GEN / "ui_keycaps.h"],
             [tools / "gen_ui_palettes.py", GEN / "ui_palettes.h"],

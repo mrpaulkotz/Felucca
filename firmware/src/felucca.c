@@ -61,6 +61,7 @@
 #endif
 
 /* ------------------------------------------------------------- HAL --- */
+#define EQUATOR 1                /* EQUATOR: our screens and sequencer (eq_ui.c, eq_play.c; a hook in seq.c) */
 #include <stdint.h>
 #include "fm1_time.h"
 #include "fm1_sys.h"
@@ -134,4 +135,8 @@ static __attribute__((noinline)) int c1_wait(void) { return fm1_cpu1_wait(); }  
 #endif
 #include "keytouch.c"           /* 1.8 AFTERTOUCH: the keys' pressure (MPL-2.0, from fm1-base) */
 #include "master.c"              /* the MASTER pot (#137: read before the audio starts) */
+#include "eq_ui.c"                /* EQUATOR: our screens. The main loop calls them in place of Felucca's; they */
+#define ui_input eq_input         /* hand over to Felucca's own while its menu is open (eq_ui.c) */
+#define ui_leds eq_leds
+#define ui_draw eq_draw
 #include "main.c"

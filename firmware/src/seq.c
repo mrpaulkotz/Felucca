@@ -1372,6 +1372,9 @@ static int32_t click_beat_now(void)
 }
 
 /* everything that happens between two rendered blocks */
+#ifdef EQUATOR
+static void eq_play_block(uint32_t n);             /* EQUATOR: our sequencer plays the tracks (eq_play.c) */
+#endif
 static void events_block(uint32_t n)
 {
     uint32_t i, pr, seq_n = n;
@@ -1481,8 +1484,12 @@ static void events_block(uint32_t n)
     if (aud_req)
         seq_audition();                               /* (STEP PREVIEW: a step sounds, stopped) */
     chain_tick(clock_mode && chain.running ? midi_seq_preview(&trk[chain.clk], seq_n) : seq_n);
+#ifdef EQUATOR
+    eq_play_block(seq_n);
+#else
     for (i = 0; i < NTRK; i++)
         seq_tick(&trk[i], seq_n);
+#endif
     if (cin_flush)
         cin_record();
     if (song.playing)
