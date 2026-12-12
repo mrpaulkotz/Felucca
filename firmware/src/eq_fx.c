@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-/* EQUATOR: the track effects of the Comp, Tremolo and EQ pages, in the prototype's order: compressor -> saturation
- * -> make-up gain -> low shelf -> mid peak -> high shelf -> tremolo. fx.c mix_part calls eq_track_fx on each part's
- * block (#ifdef EQUATOR) after Felucca's own DIST, INSERT and SLICER, before its level, pan and sends. Each stage
- * costs nothing while it is at rest (Amount 0, a gain of 0 dB, depth 0). The tables come from
- * tools/gen_eq_tables.py (build/gen/eq_tables.h): no maths library. The settings are eqs.fx[t] (eq_song.c). */
+/* EQUATOR: the track effects. Each track: its two FX pages (Track FX 1, 2: Tremolo, Drive, Phaser or Chorus), then
+ * the Mixer's compressor / limiter and EQ. fx.c mix_part calls eq_track_fx on each part's block (#ifdef EQUATOR) after
+ * Felucca's own DIST, INSERT and SLICER, before its level, pan and sends. Each stage costs nothing while it is off or
+ * at rest. The tables come from tools/gen_eq_tables.py (build/gen/eq_tables.h): no maths library. The settings are
+ * eqs.tfx, eqs.tfp, eqs.mix and eqs.eq (eq_song.c). */
 #include "eq_tables.h"
 
 static void eq_pfx_master(int32_t *l, int32_t *r, int32_t *wet, uint32_t n);   /* eq_pfx.c: the performance effects */
@@ -21,14 +21,25 @@ typedef struct {
     int32_t gr16;                    /* its gain reduction, dB x 16 (the Mixer shows it) */
 } eq_cmp_t;
 static struct {
-    eq_bq_t bq[3];                   /* the EQ page: low, mid, high */
-    eq_cmp_t c;                      /* the Comp page */
-    uint32_t ph;                     /* the tremolo's phase */
-    int32_t lf;                      /* its LFO after the 40 Hz smoothing, Q15 */
+    eq_bq_t bq[3];                   /* the Mixer's EQ: low, mid, high */
     eq_cmp_t mc;                     /* the Mixer: its compressor / limiter */
 } eqfx[EQ_TRACKS];
+typedef struct {                     /* an FX page's effect's state */
+    uint32_t ph;                     /* the LFO's phase */
+    int32_t lf;                      /* the tremolo's LFO after the 40 Hz smoothing, Q15 */
+    int32_t ax[4], ay[4], fb;        /* the phaser's all-passes, its last output (the feedback) */
+} eq_fs_t;
+static eq_fs_t eqfs[EQ_TRACKS][2];
+#define EQ_CHL 512u                  /* the chorus's line: 11.6 ms (one a track: its first Chorus page) */
+static int16_t eq_chl[EQ_TRACKS][EQ_CHL];
+static uint16_t eq_chw[EQ_TRACKS];
+static const char *const EQ_TFXN[TFX_N] = {"Tremolo", "Drive", "Phaser", "Chorus"};
+static const uint8_t EQ_RATE10[9] = {1, 2, 3, 5, 8, 12, 20, 30, 50};   /* the Phaser's and Chorus's rates, 0.1 Hz */
+static const char *const EQ_RATEN[9] = {"0.1 Hz", "0.2 Hz", "0.3 Hz", "0.5 Hz", "0.8 Hz", "1.2 Hz", "2 Hz", "3 Hz",
+                                        "5 Hz"};
 static struct {
     eq_cmp_t c;                      /* the Master channel: its compressor / limiter, */
+    eq_bq_t bq[2][3];                /* its EQ, L R */
     eq_bq_t lp[2];                   /* the prototype's last low-pass (8.5 kHz), L R */
     int32_t pk[2];                   /* its meters' peaks (the UI reads and clears them, as Felucca's t->peak) */
 } eqm;
@@ -104,55 +115,22 @@ static int32_t eq_cmp_gain(eq_cmp_t *c, int32_t pk, uint32_t n, int32_t thr16, i
     return (int32_t)eq_gain16(-gr);
 }
 
-/* Comp (the prototype's: threshold -36 dB x Amount, ratio 1 + 7 x Amount, a 12 dB knee, attack 10 .. 4 ms, release
- * 150 ms; then tanh(k x) / tanh(k), k = 1 + 5 x Amount; then a make-up gain: half the reduction at full scale back,
- * and +4 dB x Amount at typical levels) */
-static void eq_comp(uint32_t t, int32_t a, int32_t *b, uint32_t n)
+/* Tremolo (p: shape, time, amount): 1 - amount / 2 + amount / 2 x the LFO; locked to the song position while playing */
+static void eq_trem(eq_fs_t *st, const int8_t *p, int32_t *b, uint32_t n)
 {
-    const int32_t REF = 49152;                      /* the saturation's full scale: a loud voice and a half */
-    int32_t thr16 = -36 * 16 * a / 100, slope = 7 * a * 32768 / (100 + 7 * a), mk16, g0, g1;
-    int32_t kq8 = 256 + 1280 * a / 100, m, tk, sc;
-    uint32_t i, mk;
-    g0 = eqfx[t].c.gc;
-    g1 = eq_cmp_gain(&eqfx[t].c, eq_peak(b, n), n, thr16, slope, 192, (uint32_t)(1000 - 6 * a) / 10u, 150u);
-    eqfx[t].c.gc = g1;
-    mk16 = ((-thr16 * slope) >> 15) / 2 + 4 * 16 * a / 100;
-    mk = eq_gain16(mk16);
-    /* the tanh table's index (Q8; steps of 1/32) of k |x| / REF: |x| x m >> 16 */
-    m = (int32_t)((uint32_t)kq8 * 2097152u / (uint32_t)REF);
-    tk = kq8 / 8 >= 128 ? 32767 : EQ_TANH[kq8 / 8];  /* tanh(k) */
-    sc = (int32_t)((uint32_t)REF * 32768u / (uint32_t)tk);   /* back to REF, over tanh(k) */
-    mk = (mk >> 4) * (uint32_t)tk / ((uint32_t)kq8 * 8u);   /* (its gain at low levels, k / tanh(k),
-                                                                                * taken out of the make-up) */
-    for (i = 0; i < n; i++) {
-        int32_t g = g0 + (g1 - g0) * (int32_t)i / (int32_t)n, x, ax, p, idx, y;
-        x = (int32_t)(((int64_t)b[i] * g) >> 16);
-        ax = x < 0 ? -x : x;
-        p = (int32_t)(((int64_t)ax * m) >> 16);
-        idx = p >> 8;
-        y = idx >= 128 ? 32767 : EQ_TANH[idx] + (((EQ_TANH[idx + 1] - EQ_TANH[idx]) * (p & 255)) >> 8);
-        y = (int32_t)(((int64_t)y * sc) >> 15);
-        y = x < 0 ? -y : y;
-        b[i] = (int32_t)(((int64_t)y * mk) >> 16);
-    }
-}
-
-/* Tremolo: 1 - depth / 2 + depth / 2 x the LFO; locked to the song position while playing */
-static void eq_trem(uint32_t t, const int8_t *f, int32_t *b, uint32_t n)
-{
-    uint32_t spd = (uint32_t)f[FX_SPD] % 9u, step = div_samples(EQ_DIV16), cyc, inc, ph, i;
-    int32_t dh = f[FX_DEP] * 16384 / 100, lf = eqfx[t].lf;
+    uint32_t spd = (uint32_t)p[1] % 9u, step = div_samples(EQ_DIV16), cyc, inc, ph, i;
+    int32_t dh = p[2] * 16384 / 100, lf = st->lf;
     cyc = 4u * step * EQ_TRB_N[spd] / EQ_TRB_D[spd];   /* samples a cycle */
     cyc = cyc ? cyc : 1u;
     inc = 0xFFFFFFFFu / cyc;
     if (eqp.run) {
         ph = (eqp.tick * step + eqp.acc) % cyc * inc;
     } else {
-        ph = eqfx[t].ph;
+        ph = st->ph;
     }
     for (i = 0; i < n; i++, ph += inc) {
         int32_t v, g;
-        switch (f[FX_SHP] & 3) {
+        switch (p[0] & 3) {
         case 0: v = EQ_SIN[ph >> 24]; break;
         case 1: v = (int32_t)(ph >> 16); v = v < 32768 ? 2 * v - 32768 : 98303 - 2 * v; break;
         case 2: v = ph < 0x80000000u ? 32767 : -32767; break;
@@ -162,8 +140,63 @@ static void eq_trem(uint32_t t, const int8_t *f, int32_t *b, uint32_t n)
         g = 32768 - dh + ((dh * lf) >> 15);
         b[i] = (int32_t)(((int64_t)b[i] * g) >> 15);
     }
-    eqfx[t].ph = ph;
-    eqfx[t].lf = lf;
+    st->ph = ph;
+    st->lf = lf;
+}
+
+/* Phaser (p: feedback, rate, amount): 4 first-order all-passes swept 200 Hz .. 2 kHz (exponentially) by a sine, the
+ * last one's output fed back (feedback 90: 0.7, so the peaks stay below 3 x the input); the dry and the swept mixed
+ * (amount 100: half each, the deepest notches) */
+static void eq_phaser(eq_fs_t *st, const int8_t *p, int32_t *b, uint32_t n)
+{
+    uint32_t inc = (uint32_t)EQ_RATE10[(uint32_t)p[1] % 9u] * (0xFFFFFFFFu / (uint32_t)FS / 10u), i, k;
+    int32_t u = (EQ_SIN[st->ph >> 24] + 32768) >> 1, w, a, fb = p[0] * 255, m = p[2] * 16384 / 100;
+    w = (int32_t)((200u * eq_gain16(u * 320 / 32768) >> 16) * 2334u / 1000u);   /* pi f / FS, Q15 (f: 200 x 10^u) */
+    a = (32768 - w) * 32768 / (32768 + w);         /* the all-passes' coefficient, Q15 (one a block) */
+    for (i = 0; i < n; i++) {
+        int32_t x = b[i], y = x + (int32_t)(((int64_t)st->fb * fb) >> 15);
+        for (k = 0; k < 4u; k++) {
+            int32_t o = st->ax[k] + (int32_t)(((int64_t)(st->ay[k] - y) * a) >> 15);
+            st->ax[k] = y;
+            st->ay[k] = o;
+            y = o;
+        }
+        st->fb = y;
+        b[i] = x + (int32_t)(((int64_t)(y - x) * m) >> 15);
+    }
+    for (k = 0; k < n; k++)
+        st->ph += inc;
+}
+
+/* Chorus (p: depth, rate, amount): the track through a line read 2 .. 10 ms back (6 ms +- 4 x depth), swung by a
+ * sine; the dry and the delayed mixed (amount 100: half each) */
+static void eq_chorus(uint32_t t, eq_fs_t *st, const int8_t *p, int32_t *b, uint32_t n)
+{
+    uint32_t inc = (uint32_t)EQ_RATE10[(uint32_t)p[1] % 9u] * (0xFFFFFFFFu / (uint32_t)FS / 10u), i, w = eq_chw[t];
+    int32_t dep = p[0] * 176 / 100, m = p[2] * 16384 / 100;
+    int16_t *ln = eq_chl[t];
+    for (i = 0; i < n; i++, st->ph += inc) {
+        int32_t x = b[i], d = (265 << 8) + ((dep * EQ_SIN[st->ph >> 24]) >> 7), r, y0, y1, y;
+        ln[w] = (int16_t)(x > 32767 ? 32767 : x < -32768 ? -32768 : x);
+        r = (int32_t)w - (d >> 8);
+        y0 = ln[(uint32_t)r & (EQ_CHL - 1u)];
+        y1 = ln[(uint32_t)(r - 1) & (EQ_CHL - 1u)];
+        y = y0 + (((y1 - y0) * (d & 255)) >> 8);
+        b[i] = x + (int32_t)(((int64_t)(y - x) * m) >> 15);
+        w = (w + 1u) & (EQ_CHL - 1u);
+    }
+    eq_chw[t] = (uint16_t)w;
+}
+
+/* the Mixer's EQ on one channel's buffer (e: EQB_*) */
+static void eq_eq(eq_bq_t *bq, const int8_t *e, int32_t *b, uint32_t n)
+{
+    if (e[EQB_LOW])
+        eq_bq(&bq[0], EQ_BQ_LOW[e[EQB_LOW] + 12], b, n);
+    if (e[EQB_MID])
+        eq_bq(&bq[1], EQ_BQ_MID[(uint32_t)e[EQB_FREQ] & 7u][e[EQB_MID] + 12], b, n);
+    if (e[EQB_HIGH])
+        eq_bq(&bq[2], EQ_BQ_HIGH[e[EQB_HIGH] + 12], b, n);
 }
 
 /* Drive (EQUATOR's; not in the prototype): tanh(k x) / tanh(k / 4) / 4, k = 1 + 9 x Amount (x: 1 at REF). A voice at
@@ -230,6 +263,8 @@ static void eq_master_fx(int32_t *l, int32_t *r, int32_t *wet, uint32_t n)
     } else {
         eqm.c.gr16 = 0;
     }
+    eq_eq(eqm.bq[0], eqs.eq[EQ_MASTER], l, n);      /* the Master's EQ (after its compressor: the page order) */
+    eq_eq(eqm.bq[1], eqs.eq[EQ_MASTER], r, n);
     eq_bq(&eqm.lp[0], EQ_BQ_MASTER, l, n);           /* (the prototype's output: everything through it) */
     eq_bq(&eqm.lp[1], EQ_BQ_MASTER, r, n);
     pl = eq_peak(l, n);
@@ -281,19 +316,23 @@ static void eq_track_fx(track_t *tr, int32_t *b, uint32_t n)
     const int8_t *f;
     if (t >= EQ_TRACKS)
         return;
-    f = eqs.fx[t];                                  /* the track pages' order: each on what the pages before made */
-    if (f[FX_TON] && f[FX_DEP] > 0)
-        eq_trem(t, f, b, n);
-    if (f[FX_DRV] > 0)
-        eq_drive(f[FX_DRV], b, n);
-    if (f[FX_COMP] > 0)
-        eq_comp(t, f[FX_COMP], b, n);
-    if (f[FX_LOW])
-        eq_bq(&eqfx[t].bq[0], EQ_BQ_LOW[f[FX_LOW] + 12], b, n);
-    if (f[FX_MID])
-        eq_bq(&eqfx[t].bq[1], EQ_BQ_MID[(uint32_t)f[FX_FREQ] & 7u][f[FX_MID] + 12], b, n);
-    if (f[FX_HIGH])
-        eq_bq(&eqfx[t].bq[2], EQ_BQ_HIGH[f[FX_HIGH] + 12], b, n);
+    {                                               /* the FX pages, in order: each on what the pages before made */
+        uint32_t s, chorus = 0;
+        for (s = 0; s < 2u; s++) {
+            uint32_t ty = eqs.tfx[t][s] % TFX_N;
+            const int8_t *p = eqs.tfp[t][s][ty];
+            if (!p[EQ_TFX_ON])
+                continue;
+            if (ty == TFX_TREM && p[2] > 0)
+                eq_trem(&eqfs[t][s], p, b, n);
+            else if (ty == TFX_DRIVE && p[2] > 0)
+                eq_drive(p[2], b, n);
+            else if (ty == TFX_PHASER && p[2] > 0)
+                eq_phaser(&eqfs[t][s], p, b, n);
+            else if (ty == TFX_CHORUS && p[2] > 0 && !chorus++)   /* (one line a track: a second Chorus rests) */
+                eq_chorus(t, &eqfs[t][s], p, b, n);
+        }
+    }
     f = eqs.mix[t];                                 /* the Mixer: compressor / limiter (then Felucca's pan and level:
                                                      * the prototype's order) */
     if (f[MX_CMP] > 0) {
@@ -305,4 +344,5 @@ static void eq_track_fx(track_t *tr, int32_t *b, uint32_t n)
     } else {
         eqfx[t].mc.gr16 = 0;
     }
+    eq_eq(eqfx[t].bq, eqs.eq[t], b, n);             /* the Mixer's EQ (after its compressor: the page order) */
 }

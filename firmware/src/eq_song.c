@@ -73,8 +73,12 @@ static const char *const EQ_SIGS[] = {"2/4", "3/4", "4/4", "5/4", "6/8", "7/8"};
 static const uint8_t EQ_SIG_N[] = {2, 3, 4, 5, 6, 7}, EQ_SIG_D[] = {4, 4, 4, 4, 8, 8};
 #define EQ_NSIG 6u
 #define EQ_SIG_44 2u
-/* the track effects' settings (the prototype's fx[t]; Drive and the Tremolo's on/off are EQUATOR's) */
-enum { FX_COMP, FX_SPD, FX_DEP, FX_SHP, FX_LOW, FX_MID, FX_FREQ, FX_HIGH, FX_TON, FX_DRV, FX_N };
+/* the Mixer's EQ, per channel (4 tracks, then Master): low shelf and mid gain (dB), the mid's frequency, high shelf */
+enum { EQB_LOW, EQB_MID, EQB_FREQ, EQB_HIGH, EQB_N };
+/* each track's two FX pages (Track FX 1 and 2): the effect each plays (P), and every effect's 4 settings kept per page
+ * (the 4th on / off), so going back to one finds it as it was */
+enum { TFX_TREM, TFX_DRIVE, TFX_PHASER, TFX_CHORUS, TFX_N };
+#define EQ_TFX_ON 3u
 static struct {
     char name[12];
     uint8_t sig;                     /* EQ_SIGS index */
@@ -84,7 +88,9 @@ static struct {
     uint8_t pseq[EQ_PARTS][EQ_TRACKS];   /* the sequence slot each track plays in each part */
     uint8_t instr[EQ_TRACKS], ivar[EQ_TRACKS];   /* each track's instrument and its variation */
     uint8_t muted;                   /* bit per track */
-    int8_t fx[EQ_TRACKS][FX_N];      /* each track's Tremolo, Drive, Comp and EQ pages (FX_*: eq_fx.c) */
+    uint8_t tfx[EQ_TRACKS][2];       /* each track's FX pages: their effects, TFX_* */
+    int8_t tfp[EQ_TRACKS][2][TFX_N][4];   /* their settings, per effect */
+    int8_t eq[EQ_TRACKS + 1][EQB_N]; /* the Mixer's EQ page, per channel */
     int8_t mix[EQ_TRACKS + 1][5];    /* the Mixer's channels (4 tracks, then Master): MX_* */
     int8_t bus[6];                   /* the shared reverb and delay: BUS_* */
 } eqs;
@@ -176,12 +182,16 @@ static int eq_part_new(int src)
     eqs.used |= (uint8_t)(1u << p);
     return p;
 }
-static void eq_fx_default(uint32_t t)                     /* track t's effect pages as new */
+/* the effects' settings as new (all off): Tremolo sine, 1/8, 50%; Drive 30; Phaser feedback 40, 0.5 Hz, 50; Chorus
+ * depth 50, 0.8 Hz, 50 */
+static const int8_t EQ_TFX_DEF[TFX_N][4] = {{0, 4, 50, 0}, {0, 0, 30, 0}, {40, 3, 50, 0}, {50, 4, 50, 0}};
+static void eq_fx_default(uint32_t t)                     /* track t's FX pages as new: Tremolo, then Drive */
 {
-    memset(eqs.fx[t], 0, sizeof eqs.fx[t]);
-    eqs.fx[t][FX_SPD] = 4;                                  /* tremolo 1/8, half depth (off till turned on) */
-    eqs.fx[t][FX_DEP] = 50;
-    eqs.fx[t][FX_FREQ] = 4;                                 /* mid at 1.2 kHz */
+    uint32_t s;
+    eqs.tfx[t][0] = TFX_TREM;
+    eqs.tfx[t][1] = TFX_DRIVE;
+    for (s = 0; s < 2u; s++)
+        memcpy(eqs.tfp[t][s], EQ_TFX_DEF, sizeof EQ_TFX_DEF);
 }
 static void eq_song_new(void)                              /* one block of part A, empty 16-step sequences, 4/4 */
 {
@@ -199,6 +209,8 @@ static void eq_song_new(void)                              /* one block of part 
     eqs.bus[BUS_FB] = 50;
     for (i = 0; i < EQ_TRACKS; i++)
         eq_fx_default(i);
+    for (i = 0; i <= EQ_TRACKS; i++)
+        eqs.eq[i][EQB_FREQ] = 4;                            /* the Mixer's EQ: flat, the mid at 1.2 kHz */
     eq_part_new(-1);
     eqs.nblock = 1;
 }

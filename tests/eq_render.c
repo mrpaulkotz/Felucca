@@ -132,7 +132,9 @@ int main(int argc, char **argv)
     eq_turn_host(EN_K4, -10);                                  /* block 1 (part A): into its Part screen */
     eq_tap(B_OCTUP);
     eq_shot("13_part");
-    eq_tap(B_OCTUP);                                           /* track 1, Felt kit: the Sequence page */
+    eq_tap(B_OCTUP);                                           /* track 1, Felt kit: the Instrument page first */
+    eq_shot("13b_track_inst_first");
+    eq_tap(B_SEQ);                                             /* SEQ: the Sequence page */
     for (k = 0; k < 16u; k += 4u) eq_white(k);                 /* kick on the beats */
     eq_turn_host(EN_K3, 16);                                   /* 32 steps */
     eq_turn_host(EN_K2, 3);                                    /* the hat lane */
@@ -146,13 +148,14 @@ int main(int argc, char **argv)
     eq_turn_host(EN_K3, -2);                                   /* part A: 2 bars */
     eq_shot("16_part_bars");
     eq_tap(B_OCTUP);
+    eq_tap(B_SEQ);
     eq_white(0); eq_white(3); eq_white(6);                     /* three notes */
     host_notes |= 1u << EQ_WHITE[9]; host_ticks += 400000u; eq_frame_host();   /* a note, then a tie: double tap */
     host_notes |= 1u << EQ_WHITE[11]; host_ticks += 400000u; eq_frame_host();
     host_notes |= 1u << EQ_WHITE[11]; host_ticks += 100000u; eq_frame_host();
     eq_turn_host(EN_K3, -4);                                   /* 12 steps */
     eq_shot("17_seq_mallet");
-    eq_tap(B_EDIT);                                            /* note edit: step 1, up a fifth */
+    eq_tap(B_OCTUP);                                           /* OCT+: down into the step, step 1, up a fifth */
     eq_turn_host(EN_K3, 7);
     eq_shot("18_seq_edit");
     eq_turn_host(EN_K4, 3);
@@ -163,7 +166,8 @@ int main(int argc, char **argv)
     eq_shot("20_seq_edit_labels");
     fm1_in.buttons &= ~(1u << panel.btn[B_HOME]);
     eq_frame_host();
-    eq_tap(B_EDIT);
+    eq_tap(B_OCTDN);                                           /* OCT-: back up to the row */
+    printf("  step edit: OCT- leaves it, scr %u (seq %u) edit %u\n", eq.scr, EQ_SEQ, eq.edit);
     eq_turn_host(EN_PRESET, 3);                                /* P off the Instrument page: nothing */
     eq_tap(B_ENV);                                             /* ENV: the Instrument page */
     eq_turn_host(EN_PRESET, 2);                                /* P: Mallet -> Organ -> Pad */
@@ -178,11 +182,41 @@ int main(int argc, char **argv)
     eq_shot("22_part_muted");
     eq_tap(B_OCTDN);
 
-    fm1_in.buttons |= 1u << panel.btn[B_GLO];                 /* GLO held 0.8 s, let go: Felucca's menu */
-    for (k = 0; k < 50u; k++) eq_frame_host();
-    fm1_in.buttons &= ~(1u << panel.btn[B_GLO]);
+    eq_tap(B_GLO);                                             /* a GLO tap: Felucca's menu */
     for (k = 0; k < 3u; k++) eq_frame_host();
+    printf("  GLO tap: menu %u, display rows %u (", ui.menu, mtab_rows(MTAB_DISPLAY));
+    for (k = 0; k < mtab_rows(MTAB_DISPLAY); k++)
+        printf("%s%s", k ? ", " : "", MI_NAME[mtab_row(MTAB_DISPLAY, k)]);
+    printf(")\n");
     eq_shot("11_felucca_menu");
+    {
+        uint32_t v, id, nk, nb;
+        ui.menu_sel = MI_LEDS;
+        ui.menu = 0;
+        eq_leds();                                     /* (its led_pos_init once; then a made-up matrix, every LED its */
+        ui.menu = 1;                                   /* own place: the host's key map is a stub, as in v156_test) */
+        for (id = 0; id < 41u; id++)
+            led_pos[id] = (uint8_t)((id / 4u) << 3 | (1u + id % 4u));
+        for (v = 0; v < LEDS_ROWS; v++) {
+            menu_put(MI_LEDS, v);
+            if (v == 6u) {
+                ui.force = 1;
+                eq_frame_host();
+                eq_shot("11b_menu_leds_text");
+            }
+            ui.menu = 0;                               /* (our LEDs, the menu shut for a moment) */
+            eq_leds();
+            ui.menu = 1;
+            for (nk = nb = 0, id = 0; id < 41u; id++)
+                if ((fm1_led_dim[led_pos[id] >> 3] >> (led_pos[id] & 7u)) & 1u) {
+                    nk += id >= 14u;
+                    nb += id < 14u;
+                }
+            printf("  LEDS %-7s: get %u, glow buttons %u keys %u\n", LEDS_ROW_N[v], menu_get(MI_LEDS), nb, nk);
+        }
+        menu_put(MI_LEDS, 2u);                         /* back to DIM HI */
+        ui.menu_sel = MI_COLOR;
+    }
     eq_tap(B_HOME);                                            /* HOME closes it: our Song screen again */
     for (k = 0; k < 3u; k++) eq_frame_host();
     eq_shot("12_menu_closed");
@@ -200,6 +234,7 @@ int main(int argc, char **argv)
     eq_shot("24_song_stopped");
     eq_tap(B_OCTUP);                                           /* the part playing there, track 1's sequence */
     eq_tap(B_OCTUP);
+    eq_tap(B_SEQ);
     eq_tap(B_PLAY);
     for (k = 0; k < 5u * div_samples(EQ_DIV16) / 32u + 8u; k++) events_block(32u);
     eq_frame_host();
@@ -258,12 +293,13 @@ int main(int argc, char **argv)
     eq_tap(B_OCTDN);
     eq_turn_host(EN_K4, 2);
     eq_tap(B_OCTUP);
+    eq_tap(B_SEQ);
     eq_white(0); eq_white(4); eq_white(8); eq_white(12);
-    eq_tap(B_EDIT);
+    eq_tap(B_OCTUP);
     eq_turn_host(EN_K4, 4); eq_turn_host(EN_K3, 5);           /* F */
     eq_turn_host(EN_K4, 4); eq_turn_host(EN_K3, 7);           /* G */
     eq_turn_host(EN_K4, 4); eq_turn_host(EN_K3, -3);          /* low A */
-    eq_tap(B_EDIT);
+    eq_tap(B_OCTDN);
     eq_turn_host(EN_SELECT, 1);                                /* Chord, on the first note */
     eq_turn_host(EN_K3, 1);                                    /* Auto */
     eq_shot("31_chord_auto");
@@ -287,30 +323,32 @@ int main(int argc, char **argv)
     for (k = 0; k < 3u; k++) eq_frame_host();
 
     /* the effect pages */
-    eq_tap(B_FX);                                              /* FX: the Tremolo page; Square, 1/16, on */
+    eq_tap(B_FX);                                              /* FX: Track FX 1, Tremolo; Square, 1/16, on */
     eq_turn_host(EN_K1, 2);
     eq_turn_host(EN_K2, 2);
     eq_turn_host(EN_K4, 1);
     eq_shot("35_trem");
-    eq_turn_host(EN_SELECT, 1);                                /* Drive 30 */
-    eq_turn_host(EN_K4, 30);
+    eq_turn_host(EN_SELECT, 1);                                /* Track FX 2, Drive 30, on */
+    eq_turn_host(EN_K3, 30);
+    eq_turn_host(EN_K4, 1);
     eq_shot("36_drive");
-    eq_turn_host(EN_SELECT, 1);                                /* Compressor/Limiter 40 */
-    eq_turn_host(EN_K4, 40);
-    eq_shot("37_comp");
-    eq_turn_host(EN_SELECT, 1);                                /* EQ */
-    eq_turn_host(EN_K1, 3);
-    eq_turn_host(EN_K2, -4);
-    eq_turn_host(EN_K3, 1);
-    eq_turn_host(EN_K4, 6);
-    eq_shot("38_eq");
-    fm1_in.buttons |= 1u << panel.btn[B_GLO];                 /* GLO held 1 s + S: track 2, still EQ; no menu */
+    eq_turn_host(EN_PRESET, 1);                                /* P: Phaser, on */
+    eq_turn_host(EN_K4, 1);
+    eq_shot("37_phaser");
+    eq_turn_host(EN_PRESET, 1);                                /* P: Chorus */
+    eq_turn_host(EN_K4, 1);
+    eq_shot("38_chorus");
+    eq_turn_host(EN_PRESET, -2);                               /* back to Drive */
+    printf("  track FX: slot 1 %u (%d %d %d on %d), slot 2 %u drive %d on %d\n", eqs.tfx[2][0],
+           eqs.tfp[2][0][TFX_TREM][0], eqs.tfp[2][0][TFX_TREM][1], eqs.tfp[2][0][TFX_TREM][2],
+           eqs.tfp[2][0][TFX_TREM][3], eqs.tfx[2][1], eqs.tfp[2][1][TFX_DRIVE][2], eqs.tfp[2][1][TFX_DRIVE][3]);
+    fm1_in.buttons |= 1u << panel.btn[B_GLO];                 /* GLO held 1 s + S: track 2, still FX 2; no menu */
     for (k = 0; k < 70u; k++) eq_frame_host();
     eq_turn_host(EN_SELECT, -1);
     fm1_in.buttons &= ~(1u << panel.btn[B_GLO]);
     for (k = 0; k < 3u; k++) eq_frame_host();
-    printf("  GLO + S: row %u page %u (EQ %u), menu %u\n", eq.row, eq.tp, TP_EQ, ui.menu);
-    eq_shot("38b_eq_track2");
+    printf("  GLO + S: row %u page %u (FX 2 %u), menu %u\n", eq.row, eq.tp, TP_FX2, ui.menu);
+    eq_shot("38b_fx2_track2");
     fm1_in.buttons |= 1u << panel.btn[B_GLO];                 /* back to track 3 */
     eq_turn_host(EN_SELECT, 1);
     fm1_in.buttons &= ~(1u << panel.btn[B_GLO]);
@@ -357,13 +395,9 @@ int main(int argc, char **argv)
     eq_tap(B_PLAY);
     eq_tap(B_REC);
     printf("  rec: stopped, armed %u, dot %u\n", eq.rarm, eq.xarm);
-    fm1_in.buttons |= 1u << panel.btn[B_GLO];                 /* back to track 3's EQ page */
-    eq_turn_host(EN_SELECT, 2);
-    fm1_in.buttons &= ~(1u << panel.btn[B_GLO]);
-    eq_turn_host(EN_SELECT, 20);
     fm1_in.buttons |= 1u << panel.btn[B_HOME];
     for (k = 0; k < 30u; k++) eq_frame_host();
-    eq_shot("40_eq_labels");
+    eq_shot("40_seq_labels");
     fm1_in.buttons &= ~(1u << panel.btn[B_HOME]);
     eq_frame_host();
 
@@ -396,10 +430,12 @@ int main(int argc, char **argv)
         for (k = 0; k < 50u; k++) eq_frame_host();
         fm1_in.buttons &= ~(1u << panel.btn[B_REC]);
         eq_frame_host();
-        printf("  clear track: drive %d, ", eqs.fx[2][FX_DRV]);
+        eqs.tfp[eq.row][1][TFX_DRIVE][2] = 60;            /* (the track being cleared: Drive 60, on) */
+        eqs.tfp[eq.row][1][TFX_DRIVE][3] = 1;
+        printf("  clear track %u: drive %d, ", eq.row + 1u, eqs.tfp[eq.row][1][TFX_DRIVE][2]);
         eq_turn_host(EN_SELECT, 1);
         eq_tap(B_OCTUP);
-        printf("after %d, tremolo depth %d; track 1 kicks still %u\n", eqs.fx[2][FX_DRV], eqs.fx[2][FX_DEP], n0);
+        printf("after %d on %d, tremolo amount %d, fx %u %u; track 1 kicks still %u\n", eqs.tfp[eq.row][1][TFX_DRIVE][2], eqs.tfp[eq.row][1][TFX_DRIVE][3], eqs.tfp[eq.row][0][TFX_TREM][2], eqs.tfx[eq.row][0], eqs.tfx[eq.row][1], n0);
         fm1_in.buttons |= 1u << panel.btn[B_REC];             /* Part A: every track's sequence in it */
         for (k = 0; k < 50u; k++) eq_frame_host();
         fm1_in.buttons &= ~(1u << panel.btn[B_REC]);
@@ -410,34 +446,46 @@ int main(int argc, char **argv)
         printf("  clear part A: track 1 kicks %u (%s)\n", n0, eq.msg);
     }
 
-    /* the effects on sines (track 4: settings set here) */
+    /* the effects on sines (track 4: settings set here). e: the Mixer's EQ; ty, p: Track FX 1; cmp: the Mixer's comp */
     {
-        static const struct { int8_t f[FX_N]; double hz, amp; const char *what; } C[] = {
-            {{0, 4, 0, 0, 0, 0, 4, 0}, 1000, 8000, "flat: 0 dB"},
-            {{0, 4, 0, 0, 12, 0, 4, 0}, 50, 8000, "low +12 at 50 Hz: about +12"},
-            {{0, 4, 0, 0, 12, 0, 4, 0}, 5000, 8000, "low +12 at 5 kHz: about 0"},
-            {{0, 4, 0, 0, 0, -12, 4, 0}, 1200, 8000, "mid -12 at 1.2 kHz: -12"},
-            {{0, 4, 0, 0, 0, -12, 0, 0}, 1200, 8000, "mid -12 at 200 Hz, 1.2 kHz: about -1.5"},
-            {{0, 4, 0, 0, 0, 0, 4, 6}, 12000, 8000, "high +6 at 12 kHz: about +6"},
-            {{0, 4, 100, 2, 0, 0, 4, 0, 1}, 1000, 8000, "tremolo 100% square: about -3"},
-            {{0, 4, 100, 2, 0, 0, 4, 0, 0}, 1000, 8000, "tremolo switched off: 0"},
-            {{0, 4, 0, 0, 0, 0, 4, 0, 0, 1}, 1000, 12288, "drive 1, a quarter: about 0"},
-            {{0, 4, 0, 0, 0, 0, 4, 0, 0, 50}, 1000, 3000, "drive 50, quiet: up"},
-            {{0, 4, 0, 0, 0, 0, 4, 0, 0, 50}, 1000, 12288, "drive 50, a quarter: about 0"},
-            {{0, 4, 0, 0, 0, 0, 4, 0, 0, 50}, 1000, 49152, "drive 50, full scale: down"},
-            {{0, 4, 0, 0, 0, 0, 4, 0, 0, 100}, 1000, 3000, "drive 100, quiet: up more"},
-            {{0, 4, 0, 0, 0, 0, 4, 0, 0, 100}, 1000, 12288, "drive 100, a quarter: about 0"},
-            {{20, 4, 0, 0, 0, 0, 4, 0}, 1000, 3000, "comp 20, quiet"},
-            {{20, 4, 0, 0, 0, 0, 4, 0}, 1000, 24000, "comp 20, loud"},
-            {{100, 4, 0, 0, 0, 0, 4, 0}, 1000, 3000, "comp 100, quiet"},
-            {{100, 4, 0, 0, 0, 0, 4, 0}, 1000, 24000, "comp 100, loud"}};
+        static const struct { int8_t e[4], ty, p[4], cmp; double hz, amp; const char *what; } C[] = {
+            {{0, 0, 4, 0}, 0, {0}, 0, 1000, 8000, "flat: 0 dB"},
+            {{12, 0, 4, 0}, 0, {0}, 0, 50, 8000, "low +12 at 50 Hz: about +12"},
+            {{12, 0, 4, 0}, 0, {0}, 0, 5000, 8000, "low +12 at 5 kHz: about 0"},
+            {{0, -12, 4, 0}, 0, {0}, 0, 1200, 8000, "mid -12 at 1.2 kHz: -12"},
+            {{0, -12, 0, 0}, 0, {0}, 0, 1200, 8000, "mid -12 at 200 Hz, 1.2 kHz: about -1.5"},
+            {{0, 0, 4, 6}, 0, {0}, 0, 12000, 8000, "high +6 at 12 kHz: about +6"},
+            {{0, 0, 4, 0}, TFX_TREM, {2, 4, 100, 1}, 0, 1000, 8000, "tremolo 100% square: about -3"},
+            {{0, 0, 4, 0}, TFX_TREM, {2, 4, 100, 0}, 0, 1000, 8000, "tremolo switched off: 0"},
+            {{0, 0, 4, 0}, TFX_DRIVE, {0, 0, 1, 1}, 0, 1000, 12288, "drive 1, a quarter: about 0"},
+            {{0, 0, 4, 0}, TFX_DRIVE, {0, 0, 50, 1}, 0, 1000, 3000, "drive 50, quiet: up"},
+            {{0, 0, 4, 0}, TFX_DRIVE, {0, 0, 50, 1}, 0, 1000, 12288, "drive 50, a quarter: about 0"},
+            {{0, 0, 4, 0}, TFX_DRIVE, {0, 0, 50, 1}, 0, 1000, 49152, "drive 50, full scale: down"},
+            {{0, 0, 4, 0}, TFX_DRIVE, {0, 0, 100, 1}, 0, 1000, 12288, "drive 100, a quarter: about 0"},
+            {{0, 0, 4, 0}, TFX_PHASER, {0, 4, 100, 1}, 0, 100, 8000, "phaser 100, 100 Hz: near 0"},
+            {{0, 0, 4, 0}, TFX_PHASER, {0, 4, 100, 1}, 0, 700, 8000, "phaser 100, 700 Hz: notches, down"},
+            {{0, 0, 4, 0}, TFX_PHASER, {60, 4, 50, 1}, 0, 700, 8000, "phaser fb 60 mix 50, 700 Hz"},
+            {{0, 0, 4, 0}, TFX_PHASER, {90, 8, 100, 1}, 0, 1000, 24000, "phaser fb 90 loud: no blow-up"},
+            {{0, 0, 4, 0}, TFX_CHORUS, {50, 4, 50, 1}, 0, 300, 8000, "chorus 50/50, 300 Hz: near 0"},
+            {{0, 0, 4, 0}, TFX_CHORUS, {100, 8, 100, 1}, 0, 1000, 8000, "chorus 100/100 (half each), 1 kHz: -2.6"},
+            {{0, 0, 4, 0}, TFX_CHORUS, {100, 8, 50, 1}, 0, 5000, 8000, "chorus 50/50, 5 kHz: a little down"},
+            {{0, 0, 4, 0}, 0, {0}, 20, 1000, 3000, "mixer comp 20, quiet"},
+            {{0, 0, 4, 0}, 0, {0}, 20, 1000, 24000, "mixer comp 20, loud"},
+            {{0, 0, 4, 0}, 0, {0}, 100, 1000, 24000, "mixer comp 100, loud"}};
         uint32_t c, i, blk;
+        int8_t keep = eqs.mix[3][MX_CMP];
         for (c = 0; c < sizeof C / sizeof C[0]; c++) {
-            double si = 0, so = 0;
+            double si = 0, so = 0, pk = 0;
             int32_t b[32];
-            memcpy(eqs.fx[3], C[c].f, FX_N);
+            memcpy(eqs.eq[3], C[c].e, 4);
+            eq_fx_default(3);
+            eqs.tfx[3][0] = (uint8_t)C[c].ty;
+            if (C[c].p[3] || C[c].p[2])
+                memcpy(eqs.tfp[3][0][C[c].ty], C[c].p, 4);
+            eqs.mix[3][MX_CMP] = C[c].cmp;
             memset(&eqfx[3], 0, sizeof eqfx[3]);
-            eqfx[3].c.gc = eqfx[3].mc.gc = 65536;
+            memset(eqfs[3], 0, sizeof eqfs[3]);
+            eqfx[3].mc.gc = 65536;
             for (blk = 0; blk < 4000u; blk++) {
                 for (i = 0; i < 32u; i++) {
                     double x = C[c].amp * sin(2 * 3.14159265358979 * C[c].hz * (blk * 32u + i) / FS);
@@ -446,12 +494,17 @@ int main(int argc, char **argv)
                 }
                 eq_track_fx(&trk[3], b, 32u);
                 if (blk >= 2000u)
-                    for (i = 0; i < 32u; i++) so += (double)b[i] * b[i];
+                    for (i = 0; i < 32u; i++) {
+                        so += (double)b[i] * b[i];
+                        if (fabs((double)b[i]) > pk) pk = fabs((double)b[i]);
+                    }
             }
-            printf("  fx %-40s %+6.2f dB\n", C[c].what, 10 * log10(so / si));
+            printf("  fx %-40s %+6.2f dB  (peak %.0f)\n", C[c].what, 10 * log10(so / si), pk);
         }
-        memset(eqs.fx[3], 0, FX_N);
-        eqs.fx[3][FX_SPD] = eqs.fx[3][FX_FREQ] = 4;
+        eqs.mix[3][MX_CMP] = keep;
+        eq_fx_default(3);
+        memset(eqs.eq[3], 0, 4);
+        eqs.eq[3][EQB_FREQ] = 4;
     }
 
     /* the Mixer: HOME taps (Track 3 -> Song -> Mixer), the song playing for the meters */
@@ -465,8 +518,8 @@ int main(int argc, char **argv)
     eq_white(4);
     host_notes |= 1u << EQ_WHITE[4]; host_ticks += 100000u; eq_frame_host();
     printf(", tap 1, double 2, double M -> %02x (want 13)\n", eq.msel);
-    eq_turn_host(EN_K2, -6);                                   /* -6 dB */
-    eq_turn_host(EN_K3, -4);                                   /* L 20% */
+    eq_turn_host(EN_K4, -6);                                   /* ④ level: -6 dB */
+    eq_turn_host(EN_K3, -4);                                   /* ③ pan: L 20% */
     eq_tap(B_PLAY);
     {
         static int32_t out[64];
@@ -476,8 +529,20 @@ int main(int argc, char **argv)
     fm1_ms += 100u;
     eq_frame_host();
     eq_shot("39_mix_levels");
-    eq_turn_host(EN_SELECT, 1);                                /* Compressor/Limiter: 60 */
-    eq_turn_host(EN_K2, 30);
+    eq_turn_host(EN_SELECT, 1);                                /* Reverb: Spring, mix 40 on 1 and 2 */
+    eq_turn_host(EN_K1, 3);
+    eq_turn_host(EN_K4, 20);
+    eq_shot("42_mix_reverb");
+    eq_turn_host(EN_SELECT, 1);                                /* Delay: ② time, ③ feedback, ④ mix */
+    eq_turn_host(EN_K2, 15);
+    eq_turn_host(EN_K3, 5);
+    eq_turn_host(EN_K4, 10);
+    eq_shot("43_mix_delay");
+    printf("  mixer: track 1 level %d pan %d rev %d dly %d; rtype %d dtime %d fdbk %d\n",
+           trk[0].p[P_LEVEL], trk[0].p[P_PAN], trk[0].p[P_REV], trk[0].p[P_DLY], song.g[G_RTYPE], song.g[G_DTIME],
+           song.g[G_DFDBK]);
+    eq_turn_host(EN_SELECT, 1);                                /* Compressor/Limiter: ④ 60 */
+    eq_turn_host(EN_K4, 30);
     host_ticks += EQ_MS(1000u);                                /* (from the top again: part A has notes) */
     eq_tap(B_PLAY);
     eq.start = 0;
@@ -487,23 +552,21 @@ int main(int argc, char **argv)
         static int32_t out[64];
         for (k = 0; k < 3000u; k++) mix_block(out, 32u);
     }
-    printf("  comp: run %u, track 1 gr %d env %d, master gr %d env %d cmp %d\n", eqp.run, eqfx[0].mc.gr16,
-           eqfx[0].mc.env, eqm.c.gr16, eqm.c.env, eqs.mix[4][MX_CMP]);
+    printf("  comp: page %u, run %u, track 1 gr %d env %d, master gr %d env %d cmp %d\n", eq.mtp, eqp.run,
+           eqfx[0].mc.gr16, eqfx[0].mc.env, eqm.c.gr16, eqm.c.env, eqs.mix[4][MX_CMP]);
     fm1_ms += 100u;
     eq_frame_host();
     eq_shot("41_mix_comp");
-    eq_turn_host(EN_SELECT, 1);                                /* Reverb: Spring, mix 40 on 1 and 2 */
+    eq_turn_host(EN_SELECT, 1);                                /* EQ: track 2 differs; the leftmost (1) leads */
+    eqs.eq[1][EQB_LOW] = 9;
     eq_turn_host(EN_K1, 3);
-    eq_turn_host(EN_K4, 20);
-    eq_shot("42_mix_reverb");
-    eq_turn_host(EN_SELECT, 1);                                /* Delay: 1/8d, mix 30, feedback 60 */
-    eq_turn_host(EN_K2, 15);
-    eq_turn_host(EN_K3, 5);
-    eq_turn_host(EN_K4, 10);
-    eq_shot("43_mix_delay");
-    printf("  mixer: track 1 level %d pan %d rev %d dly %d; rtype %d dtime %d fdbk %d; master gr %d/16 dB\n",
-           trk[0].p[P_LEVEL], trk[0].p[P_PAN], trk[0].p[P_REV], trk[0].p[P_DLY], song.g[G_RTYPE], song.g[G_DTIME],
-           song.g[G_DFDBK], eqm.c.gr16);
+    eq_turn_host(EN_K2, -4);
+    eq_turn_host(EN_K3, 1);
+    eq_turn_host(EN_K4, 6);
+    printf("  mixer EQ: sel %02x, track 1 %d %d %d %d, track 2 %d %d %d %d, master low %d\n", eq.msel,
+           eqs.eq[0][0], eqs.eq[0][1], eqs.eq[0][2], eqs.eq[0][3], eqs.eq[1][0], eqs.eq[1][1], eqs.eq[1][2],
+           eqs.eq[1][3], eqs.eq[4][0]);
+    eq_shot("43b_mix_eq");
     fm1_in.buttons |= 1u << panel.btn[B_HOME];
     for (k = 0; k < 30u; k++) eq_frame_host();
     eq_shot("44_mix_labels");
@@ -769,8 +832,9 @@ int main(int argc, char **argv)
         char path[600];
         memset(eqs.mix[0], 0, sizeof eqs.mix[0]);
         memset(eqs.mix[4], 0, sizeof eqs.mix[4]);
-        memset(eqs.fx[0], 0, FX_N);
-        eqs.fx[0][FX_SPD] = eqs.fx[0][FX_FREQ] = 4;
+        eq_fx_default(0);
+        memset(eqs.eq[0], 0, 4);
+        eqs.eq[0][EQB_FREQ] = 4;
         eqs.muted = 0;
         song.master_q12 = MASTER_FULL;
         for (in = 0; in < 4u; in++)

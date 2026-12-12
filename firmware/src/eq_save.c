@@ -18,7 +18,7 @@
 #define EQF_AREA (7u * EQF_SECT)
 #define EQF_PAY 256u
 #define EQF_MAGIC 0x31535145u                       /* "EQS1" */
-#define EQF_VER 1u
+#define EQF_VER 2u                                  /* (2: Track FX pages, the Mixer EQ) */
 static const uint32_t EQF_BASE[EQF_AREAS] = {0xA0000u, 0xA7000u, 0xAE000u, 0xB5000u, 0xBC000u, 0xC3000u, 0xCA000u,
                                              0xD1000u, 0x97000u};
 typedef struct {

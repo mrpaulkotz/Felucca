@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /* EQUATOR: our screens, ported from the web prototype (equator-fm/prototype/index.html).
  * felucca.c includes this file just before main.c and points the main loop's ui_input / ui_leds / ui_draw at
- * eq_input / eq_leds / eq_draw. While Felucca's own menu is open (GLO held, then let go) they hand over to
+ * eq_input / eq_leds / eq_draw. While Felucca's own menu is open (a GLO tap) they hand over to
  * Felucca's, and HOME closes it as before.
  *
  * Done: the Song screen, the part lists (Add block, Change part, New part), the Part screen, the track's Sequence
@@ -44,19 +44,22 @@ static const uint8_t EQ_WHITE[16] = {0, 2, 4, 6, 7, 9, 11, 12, 14, 16, 18, 19, 2
 enum { EQ_SONG, EQ_PICK, EQ_PART, EQ_SEQ, EQ_MIX, EQ_FX, EQ_CONFIRM, EQ_SONGS };   /* FX: the performance effects;
                                                                                 * SONGS: the 8 song slots */
 /* the Mixer's pages (S) */
-enum { MP_LEVEL, MP_COMP, MP_REVERB, MP_DELAY, MP_N };
-static const char *const EQ_MPN[MP_N] = {"Levels & Pan", "Compressor/Limiter", "Reverb", "Delay"};
-/* the track's pages (S; Chord on melodic tracks only). The effects run in this order: each on the pages before it.
- * ENV, SEQ and FX jump to Instrument, Sequence and Tremolo */
-enum { TP_INST, TP_SEQ, TP_CHORD, TP_FEEL, TP_ROLLS, TP_TREM, TP_DRIVE, TP_COMP, TP_EQ, TP_N };
-static const char *const EQ_TPN[TP_N] = {"Instrument", "Sequence", "Chord", "Feel", "Rolls", "Tremolo", "Drive",
-                                         "Compressor/Limiter", "EQ"};
-/* the effect pages' encoders: the setting (FX_*), its range */
-static const struct { int8_t fx, lo, hi; } EQ_FXK[4][4] = {
-    {{FX_SHP, 0, 3}, {FX_SPD, 0, 8}, {FX_DEP, 0, 100}, {FX_TON, 0, 1}},
-    {{-1, 0, 0}, {-1, 0, 0}, {-1, 0, 0}, {FX_DRV, 0, 100}},
-    {{-1, 0, 0}, {-1, 0, 0}, {-1, 0, 0}, {FX_COMP, 0, 100}},
-    {{FX_LOW, -12, 12}, {FX_MID, -12, 12}, {FX_FREQ, 0, 7}, {FX_HIGH, -12, 12}}};
+enum { MP_LEVEL, MP_REVERB, MP_DELAY, MP_COMP, MP_EQ, MP_N };
+static const char *const EQ_MPN[MP_N] = {"Levels & Pan", "Reverb", "Delay", "Compressor/Limiter", "EQ"};
+#define EQ_MSEND(p) ((p) == MP_REVERB || (p) == MP_DELAY)   /* the sends: the tracks only (no Master) */
+/* the track's pages (S; Chord on melodic tracks only). The FX pages run in order, each on the pages before it.
+ * ENV, SEQ and FX jump to Instrument, Sequence and Track FX 1 */
+enum { TP_INST, TP_SEQ, TP_CHORD, TP_FEEL, TP_ROLLS, TP_FX1, TP_FX2, TP_N };
+static const char *const EQ_TPN[TP_N] = {"Instrument", "Sequence", "Chord", "Feel", "Rolls", "Track FX 1", "Track FX 2"};
+/* an FX page's effect's settings (1-4): the range of each (hi 0: none); the 4th is on / off */
+static const struct { int8_t lo, hi; } EQ_TFR[TFX_N][4] = {
+    {{0, 3}, {0, 8}, {0, 100}, {0, 1}},                    /* Tremolo: shape, time, amount */
+    {{0, 0}, {0, 0}, {0, 100}, {0, 1}},                    /* Drive: amount */
+    {{0, 90}, {0, 8}, {0, 100}, {0, 1}},                   /* Phaser: feedback, rate, amount */
+    {{0, 100}, {0, 8}, {0, 100}, {0, 1}}};                 /* Chorus: depth, rate, amount */
+static const char *const EQ_TFL[TFX_N][4] = {{"Shape", "Time", "Amount", "On/Off"}, {0, 0, "Amount", "On/Off"},
+                                             {"Feedback", "Rate", "Amount", "On/Off"},
+                                             {"Depth", "Rate", "Amount", "On/Off"}};
 #define EQ_STEPPG(tp) ((tp) == TP_CHORD || (tp) == TP_FEEL || (tp) == TP_ROLLS)   /* one step at a time (the cursor) */
 static const char *const EQ_LVN[4] = {"Neutral", "Ghost", "Neutral", "Accent"};
 static const uint8_t EQ_ENVP[4] = {P_ATK, P_DEC, P_REL, P_SUS};   /* the Instrument page's (Felucca's ADSR) */
@@ -81,7 +84,7 @@ static struct {
     int8_t tap_key;                  /* a melodic step's first tap: a second within 320 ms makes it a tie */
     uint32_t tap_t;
     uint32_t home_t0, glo_t0;
-    uint8_t glo_held;                /* GLO held long enough: Felucca's menu opens when it is let go */
+    uint8_t glo_held;                /* GLO down (S not turned): Felucca's menu opens when it is let go */
     uint8_t glo_used;                /* S turned while GLO was held (the track changed): no menu */
     uint8_t in_menu;                 /* Felucca's menu was open last frame */
     uint8_t msg_t;                   /* frames left of a message in place of the title */
@@ -452,6 +455,9 @@ static void eq_turn_seq(uint32_t k, int32_t d)
             eq_page(d);
         else if (eq.tp == TP_INST)                         /* (P and A: the instrument, on its page only) */
             eq_turn_inst(k, d);
+        else if (k == 5u && eq.tp >= TP_FX1)               /* P on an FX page: its effect */
+            eqs.tfx[eq.row][eq.tp - TP_FX1] = (uint8_t)eq_clamp((int32_t)eqs.tfx[eq.row][eq.tp - TP_FX1] + d, 0,
+                                                                 TFX_N - 1);
         return;
     }
     if (eq.tp == TP_INST) {                                /* Felucca's ADSR, 0..127 each */
@@ -463,12 +469,11 @@ static void eq_turn_seq(uint32_t k, int32_t d)
         eq_turn_steppg(k, d);
         return;
     }
-    if (eq.tp >= TP_TREM) {                                /* Tremolo, Drive, Comp, EQ */
-        int8_t *f = eqs.fx[eq.row];
-        uint32_t pg = eq.tp - TP_TREM;
-        int32_t i = EQ_FXK[pg][k - 1u].fx;
-        if (i >= 0)
-            f[i] = (int8_t)eq_clamp(f[i] + d, EQ_FXK[pg][k - 1u].lo, EQ_FXK[pg][k - 1u].hi);
+    if (eq.tp >= TP_FX1) {                                 /* an FX page: its effect's settings */
+        uint32_t s = eq.tp - TP_FX1, ty = eqs.tfx[eq.row][s] % TFX_N;
+        int8_t *v = &eqs.tfp[eq.row][s][ty][k - 1u];
+        if (EQ_TFR[ty][k - 1u].hi)
+            *v = (int8_t)eq_clamp(*v + d, EQ_TFR[ty][k - 1u].lo, EQ_TFR[ty][k - 1u].hi);
         return;
     }
     if (eq.edit && eq_mel()) {                             /* ④ the step, ③ its pitch */
@@ -501,12 +506,12 @@ static void eq_turn_seq(uint32_t k, int32_t d)
     }
 }
 /* the Mixer's channels the encoders change: the ones selected (Reverb and Delay: the tracks only) */
-static uint32_t eq_mchans(void) { return eq.msel & (eq.mtp >= MP_REVERB ? 0x0Fu : 0x1Fu); }
+static uint32_t eq_mchans(void) { return eq.msel & (EQ_MSEND(eq.mtp) ? 0x0Fu : 0x1Fu); }
 /* white key i (0..4): a tap selects it alone; a second tap within 320 ms keeps the ones selected before as well */
 static void eq_mpick(uint32_t i, uint32_t now)
 {
     uint32_t b = 1u << i;
-    if (i > 4u || (eq.mtp >= MP_REVERB && i == 4u))
+    if (i > 4u || (EQ_MSEND(eq.mtp) && i == 4u))
         return;
     if (eq.tap_key == (int8_t)(16 + i) && now - eq.tap_t < EQ_MS(320u)) {
         eq.msel = (uint8_t)(eq.mprev | b);
@@ -518,52 +523,62 @@ static void eq_mpick(uint32_t i, uint32_t now)
     eq.tap_key = (int8_t)(16 + i);                         /* (16 on: not a step's key) */
     eq.tap_t = now;
 }
+/* Levels: 3 pan, 4 level. Reverb: 1 type, 2 size, 3 HF damp, 4 mix. Delay: 1 type, 2 time, 3 feedback, 4 mix.
+ * Compressor: 4 amount. EQ: 1 low, 2 mid, 3 mid freq, 4 high. A channel's own setting changes on each selected one; the
+ * EQ's starts from the leftmost selected channel's value (all the selected get it) */
 static void eq_turn_mix(uint32_t k, int32_t d)
 {
-    uint32_t on = eq_mchans(), i;
+    static const struct { int8_t lo, hi; } EQR[EQB_N] = {{-12, 12}, {-12, 12}, {0, 7}, {-12, 12}};
+    uint32_t on = eq_mchans(), i, left = 5u;
     int8_t *bus = eqs.bus;
     if (k == 7u) {
         eq.mtp = (uint8_t)eq_clamp((int32_t)eq.mtp + d, 0, MP_N - 1);
         return;
     }
-    switch (k) {
-    case 1:
-        if (eq.mtp == MP_REVERB) bus[BUS_RTYPE] = (int8_t)eq_clamp(bus[BUS_RTYPE] + d, 0, 3);
-        else if (eq.mtp == MP_DELAY) bus[BUS_DTYPE] = (int8_t)eq_clamp(bus[BUS_DTYPE] + d, 0, 2);
-        break;
-    case 2:
-        if (eq.mtp == MP_REVERB) {
-            bus[BUS_RSIZE] = (int8_t)eq_clamp(bus[BUS_RSIZE] + d, 0, 100);
-            break;
-        }
+    if (k < 1u || k > 4u)
+        return;
+    for (i = 0; i < 5u && left == 5u; i++)
+        if ((on >> i) & 1u)
+            left = i;
+    switch (eq.mtp) {
+    case MP_LEVEL:
         for (i = 0; i < 5u; i++)
             if ((on >> i) & 1u) {
                 int8_t *m = eqs.mix[i];
-                if (eq.mtp == MP_LEVEL) m[MX_LVL] = (int8_t)eq_clamp(m[MX_LVL] + d, -41, 6);
-                else if (eq.mtp == MP_COMP) m[MX_CMP] = (int8_t)eq_clamp(m[MX_CMP] + 2 * d, 0, 100);
-                else m[MX_DLY] = (int8_t)eq_clamp(m[MX_DLY] + 2 * d, 0, 100);
+                if (k == 3u) m[MX_PAN] = (int8_t)eq_clamp(m[MX_PAN] + 5 * d, -100, 100);
+                else if (k == 4u) m[MX_LVL] = (int8_t)eq_clamp(m[MX_LVL] + d, -41, 6);
             }
         break;
-    case 3:
-        if (eq.mtp == MP_LEVEL) {
-            for (i = 0; i < 5u; i++)
-                if ((on >> i) & 1u)
-                    eqs.mix[i][MX_PAN] = (int8_t)eq_clamp(eqs.mix[i][MX_PAN] + 5 * d, -100, 100);
-        } else if (eq.mtp == MP_REVERB) {
-            bus[BUS_RDAMP] = (int8_t)eq_clamp(bus[BUS_RDAMP] + d, 0, 100);
-        } else if (eq.mtp == MP_DELAY) {
-            bus[BUS_DTIME] = (int8_t)eq_clamp(bus[BUS_DTIME] + d, 0, EQ_NDTIME - 1);
-        }
-        break;
-    case 4:
-        if (eq.mtp == MP_REVERB) {
+    case MP_REVERB:
+        if (k == 1u) bus[BUS_RTYPE] = (int8_t)eq_clamp(bus[BUS_RTYPE] + d, 0, 3);
+        else if (k == 2u) bus[BUS_RSIZE] = (int8_t)eq_clamp(bus[BUS_RSIZE] + d, 0, 100);
+        else if (k == 3u) bus[BUS_RDAMP] = (int8_t)eq_clamp(bus[BUS_RDAMP] + d, 0, 100);
+        else
             for (i = 0; i < 4u; i++)
                 if ((on >> i) & 1u)
                     eqs.mix[i][MX_REV] = (int8_t)eq_clamp(eqs.mix[i][MX_REV] + 2 * d, 0, 100);
-        } else if (eq.mtp == MP_DELAY) {
-            bus[BUS_FB] = (int8_t)eq_clamp(bus[BUS_FB] + d, 0, 95);
-        }
         break;
+    case MP_DELAY:
+        if (k == 1u) bus[BUS_DTYPE] = (int8_t)eq_clamp(bus[BUS_DTYPE] + d, 0, 2);
+        else if (k == 2u) bus[BUS_DTIME] = (int8_t)eq_clamp(bus[BUS_DTIME] + d, 0, EQ_NDTIME - 1);
+        else if (k == 3u) bus[BUS_FB] = (int8_t)eq_clamp(bus[BUS_FB] + d, 0, 95);
+        else
+            for (i = 0; i < 4u; i++)
+                if ((on >> i) & 1u)
+                    eqs.mix[i][MX_DLY] = (int8_t)eq_clamp(eqs.mix[i][MX_DLY] + 2 * d, 0, 100);
+        break;
+    case MP_COMP:
+        for (i = 0; i < 5u && k == 4u; i++)
+            if ((on >> i) & 1u)
+                eqs.mix[i][MX_CMP] = (int8_t)eq_clamp(eqs.mix[i][MX_CMP] + 2 * d, 0, 100);
+        break;
+    default:                                               /* EQ */
+        if (left < 5u) {
+            int8_t v = (int8_t)eq_clamp(eqs.eq[left][k - 1u] + d, EQR[k - 1u].lo, EQR[k - 1u].hi);
+            for (i = 0; i < 5u; i++)
+                if ((on >> i) & 1u)
+                    eqs.eq[i][k - 1u] = v;
+        }
     }
     eq_mix_apply();
 }
@@ -691,12 +706,21 @@ static void eq_into(void)                                  /* OCT+ */
         eq.row = 0;
         eq_go(EQ_PART);
         break;
-    case EQ_PART:
+    case EQ_PART:                                          /* into the track: its Instrument page first */
         eq.cursor = 0;
         eq.lane = 0;
-        eq.tp = TP_SEQ;
+        eq.tp = TP_INST;
         eq.edit = 0;
         eq_go(EQ_SEQ);
+        break;
+    case EQ_SEQ:                                           /* the Sequence page: down from the row of 16 to a step */
+        if (eq.tp == TP_SEQ && !eq.edit && eq_mel()) {
+            uint32_t pg = eq.cursor / 16u * 16u, len = eq_h()->len, i;
+            for (i = pg; i < len && eq_q()[i].m.note <= EQ_TIE; i++)   /* on the row's first note */
+                ;
+            eq.cursor = (uint8_t)(i < len ? i : pg);
+            eq.edit = 1;
+        }
         break;
     case EQ_CONFIRM:
         if (eq.cmode == 0) {                               /* the FX recording (the ISR clears it) */
@@ -720,7 +744,14 @@ static void eq_back(void)                                  /* OCT- */
         else
             eq_go(EQ_SONG);
         break;
-    case EQ_SEQ: eq_go(EQ_PART); break;
+    case EQ_SEQ:                                           /* a step: back up to its row of 16; else to the Part */
+        if (eq.edit) {
+            eq.edit = 0;
+            eq.cursor = (uint8_t)(eq.cursor / 16u * 16u);
+        } else {
+            eq_go(EQ_PART);
+        }
+        break;
     case EQ_PART: eq_go(EQ_SONG); break;
     case EQ_FX: eq_go(eq.fxprev); break;
     case EQ_CONFIRM: eq_go(eq.cprev); break;
@@ -728,28 +759,10 @@ static void eq_back(void)                                  /* OCT- */
     default: eq.pend = 0;
     }
 }
-static void eq_edit_btn(void)                              /* EDIT */
+static void eq_edit_btn(void)                              /* EDIT: on the Song screen, the block's part */
 {
-    uint32_t pg, i, len;
-    if (eq.scr == EQ_SONG) {
-        if (eq.cur < eqs.nblock)
-            eq_pick_open(PK_CHANGE, PK_CHANGE);
-        return;
-    }
-    if (eq.scr != EQ_SEQ || eq.tp != TP_SEQ || !eq_mel()) {
-        eq.edit = 0;
-        return;
-    }
-    eq.edit = (uint8_t)!eq.edit;
-    pg = eq.cursor / 16u * 16u;
-    len = eq_h()->len;
-    if (!eq.edit) {
-        eq.cursor = (uint8_t)pg;
-        return;
-    }
-    for (i = pg; i < len && eq_q()[i].m.note <= EQ_TIE; i++)   /* on the page's first note */
-        ;
-    eq.cursor = (uint8_t)(i < len ? i : pg);
+    if (eq.scr == EQ_SONG && eq.cur < eqs.nblock)
+        eq_pick_open(PK_CHANGE, PK_CHANGE);
 }
 static void eq_key(uint32_t k, uint32_t now)               /* white key k (0..15) pressed */
 {
@@ -946,7 +959,7 @@ static void eq_input(void)
     if (eq.scr == EQ_SEQ) {                                /* the track's pages: ENV, SEQ, FX jump to theirs */
         if (eq_btn(pressed, B_ENV)) { eq_page_to(TP_INST); eq.dirty = 1; }
         if (eq_btn(pressed, B_SEQ)) { eq_page_to(TP_SEQ); eq.dirty = 1; }
-        if (eq_btn(pressed, B_FX)) { eq_page_to(TP_TREM); eq.dirty = 1; pressed &= ~(1u << panel.btn[B_FX]); }
+        if (eq_btn(pressed, B_FX)) { eq_page_to(TP_FX1); eq.dirty = 1; pressed &= ~(1u << panel.btn[B_FX]); }
     }
     if (eq_btn(pressed, B_FX)) {                           /* FX: the performance effects, and back */
         if (eq.scr == EQ_FX) {
@@ -1075,12 +1088,12 @@ static void eq_input(void)
         eq.meter_t = fm1_ms;
         eq.dirty = 1;
     }
-    /* GLO held 0.7 s, then let go: Felucca's menu (its settings: MIDI, USB, display, calibration, About) */
+    /* GLO pressed and let go: Felucca's menu (its settings: MIDI, USB, display, calibration, About); not when S
+     * turned while it was held (GLO + S: the track) */
     if (eq_down(B_GLO)) {
         if (!eq.glo_t0)
             eq.glo_t0 = now | 1u;
-        else if (now - eq.glo_t0 > EQ_MS(700u) && !eq.glo_used)
-            eq.glo_held = 1;
+        eq.glo_held = !eq.glo_used;
     } else {
         eq.glo_t0 = 0;
         eq.glo_used = 0;
@@ -1099,7 +1112,7 @@ static void eq_input(void)
 static void eq_leds(void)
 {
     static uint8_t ready;
-    uint8_t nl[FM1_NCOL] = {0};
+    uint8_t nl[FM1_NCOL] = {0}, nd[FM1_NCOL] = {0};
     uint32_t k, c;
     if (ui.menu || ui.uboot) {
         ui_leds();
@@ -1126,9 +1139,17 @@ static void eq_leds(void)
         for (k = 0; k < 16u && base + k < len; k++)
             led_put(nl, 14u + EQ_WHITE[k], mel ? q[base + k].m.note != 0 : EQ_LV(q[base + k].lane[eq.lane]) != 0);
     }
+    if (settings_leds == LEDS_DIM || settings_leds == LEDS_DIM_LO) {   /* MENU > LEDS: DIM LO / HI the buttons and keys
+                                                                         * glow; TEXT LO / HI the buttons only */
+        for (k = 0; k < NB; k++)
+            led_put(nd, panel.btn[k], 1);
+        for (k = 0; k < 27u && !leds_text(); k++)
+            led_put(nd, 14u + k, 1);
+    }
+    fm1_led_dim_level(settings_leds == LEDS_DIM_LO);
     for (c = 0; c < FM1_NCOL; c++) {                       /* (a byte a column: no dark gap for the scan to catch) */
         fm1_led[c] = nl[c];
-        fm1_led_dim[c] = 0;
+        fm1_led_dim[c] = (uint8_t)(nd[c] & ~nl[c]);
         fm1_led_breath[c] = 0;
         fm1_led_mid[c] = 0;
     }
@@ -1172,23 +1193,25 @@ static const char *eq_label(char k)                        /* the control's labe
     case EQ_SONGS:
         return k == 'S' ? "Slot" : 0;
     case EQ_MIX: {
-        static const char *const L2[MP_N] = {"Level", "Amount", "Size", "Mix"};
+        static const char *const L[MP_N][4] = {{0, 0, "Pan", "Level"}, {"Type", "Size", "HF damp", "Mix"},
+                                               {"Type", "Time", "Feedback", "Mix"}, {0, 0, 0, "Amount"},
+                                               {"Low gain", "Mid gain", "Mid freq", "High gain"}};
         switch (k) {
-        case '1': return eq.mtp >= MP_REVERB ? "Type" : 0;
-        case '2': return L2[eq.mtp];
-        case '3': return eq.mtp == MP_LEVEL ? "Pan" : eq.mtp == MP_REVERB ? "HF damp" : eq.mtp == MP_DELAY ? "Time" : 0;
-        case '4': return eq.mtp == MP_REVERB ? "Mix" : eq.mtp == MP_DELAY ? "Feedback" : 0;
+        case '1': case '2': case '3': case '4': return L[eq.mtp][k - '1'];
         case 'S': return "Page";
         case 'K': return "Keys 1-5";
         }
         return 0;
     }
     case EQ_SEQ:
+        if (k >= '1' && k <= '4' && eq.tp >= TP_FX1)
+            return EQ_TFL[eqs.tfx[eq.row][eq.tp - TP_FX1] % TFX_N][k - '1'];
+        if (k == 'P' && eq.tp >= TP_FX1)
+            return "Effect";
         if (k >= '1' && k <= '4' && eq.tp != TP_SEQ) {
-            static const char *const L[TP_N][4] = {
+            static const char *const L[TP_FX1][4] = {
                 {"Attack", "Decay", "Release", "Sustain"}, {0, 0, 0, 0}, {"Key", "Note", "Chord", "Step"},
-                {"Swing", "Lane", "Accent", "Step"}, {"Lane", "Time", "Roll", "Step"}, {"Shape", "Time", "Amount", "On/Off"},
-                {0, 0, 0, "Amount"}, {0, 0, 0, "Amount"}, {"Low gain", "Mid gain", "Mid freq", "High gain"}};
+                {"Swing", "Lane", "Accent", "Step"}, {"Lane", "Time", "Roll", "Step"}};
             return L[eq.tp][k - '1'];
         }
         switch (k) {
@@ -1464,6 +1487,7 @@ static void eq_env_ms(char *b, uint32_t v)
     eq_cat(b, " s", 12);
 }
 
+static void eq_pct(char *b, const char *pre, int32_t v, const char *post);
 static void eq_draw_seq(void)
 {
     char b[24], t[8], v4[16];
@@ -1495,54 +1519,20 @@ static void eq_draw_seq(void)
     eq_badge(15, 62, "S");
     eq_lt('S', EQ_TPN[eq.tp], 35, 60, 0);
 
-    if (eq.tp >= TP_TREM) {                                /* Tremolo, Drive, Comp, EQ: their settings */
-        const int8_t *f = eqs.fx[eq.row];
-        char e[4][20];
-        if (eq.tp == TP_COMP || eq.tp == TP_DRIVE) {       /* ④ the amount */
-            int32_t a = f[eq.tp == TP_COMP ? FX_COMP : FX_DRV];
-            if (a) {
-                str_cpy(e[3], "Amount ", sizeof e[3]);
-                eq_dec(e[1], (uint32_t)a);
-                eq_cat(e[3], e[1], sizeof e[3]);
-            } else {
-                str_cpy(e[3], "Off", sizeof e[3]);
-            }
-            eq_corners(0, 0, 0, e[3]);
-        } else if (eq.tp == TP_TREM) {                     /* ① shape ② time ③ amount ④ on / off */
-            str_cpy(e[2], "Amount ", sizeof e[2]);
-            eq_dec(e[1], (uint32_t)f[FX_DEP]);
-            eq_cat(e[2], e[1], sizeof e[2]);
-            eq_cat(e[2], "%", sizeof e[2]);
-            eq_corners(EQ_TSH[f[FX_SHP] & 3], EQ_TRS[f[FX_SPD] % 9], e[2], f[FX_TON] ? "On" : "Off");
-        } else {
-            static const char *const N[4] = {"Low ", "Mid ", 0, "High "};
-            static const uint8_t K[4] = {FX_LOW, FX_MID, 0, FX_HIGH};
-            uint32_t j, hz = EQ_EQF[f[FX_FREQ] & 7];
-            for (j = 0; j < 4u; j++) {
-                int32_t g = f[K[j]];
-                if (j == 2u)
-                    continue;
-                str_cpy(e[j], N[j], sizeof e[j]);
-                eq_cat(e[j], g > 0 ? "+" : g < 0 ? "-" : "", sizeof e[j]);
-                eq_dec(t, (uint32_t)(g < 0 ? -g : g));
-                eq_cat(e[j], t, sizeof e[j]);
-                eq_cat(e[j], " dB", sizeof e[j]);
-            }
-            str_cpy(e[2], "Mid freq ", sizeof e[2]);       /* 200 .. 800, 1.2k, 2k, 3k, 5k */
-            if (hz < 1000u) {
-                eq_dec(t, hz);
-            } else {
-                eq_dec(t, hz / 1000u);
-                if (hz % 1000u) {
-                    eq_cat(t, ".", sizeof t);
-                    b[0] = (char)('0' + hz % 1000u / 100u);
-                    b[1] = 0;
-                    eq_cat(t, b, sizeof t);
-                }
-                eq_cat(t, "k", sizeof t);
-            }
-            eq_cat(e[2], t, sizeof e[2]);
-            eq_corners(e[0], e[1], e[2], e[3]);
+    if (eq.tp >= TP_FX1) {                                 /* an FX page: P its effect; its settings */
+        uint32_t sl = eq.tp - TP_FX1, ty = eqs.tfx[eq.row][sl] % TFX_N;
+        const int8_t *p = eqs.tfp[eq.row][sl][ty];
+        const char *on = p[EQ_TFX_ON] ? "On" : "Off";
+        char e[3][24];
+        eq_badge(15, 102, "P");
+        eq_lt('P', EQ_TFXN[ty], 35, 100, 0);
+        eq_pct(e[2], "Amount ", p[2], ty == TFX_DRIVE ? "" : "%");
+        switch (ty) {
+        case TFX_TREM: eq_corners(EQ_TSH[p[0] & 3], EQ_TRS[(uint32_t)p[1] % 9u], e[2], on); break;
+        case TFX_DRIVE: eq_corners(0, 0, e[2], on); break;
+        default:
+            eq_pct(e[0], ty == TFX_PHASER ? "Feedback " : "Depth ", p[0], "%");
+            eq_corners(e[0], EQ_RATEN[(uint32_t)p[1] % 9u], e[2], on);
         }
         return;
     }
@@ -1683,7 +1673,7 @@ static void eq_draw_mix(void)
         int32_t cx = CX[i];
         const int8_t *m = eqs.mix[i];
         char l[2] = {(char)(i < 4u ? '1' + i : 'M'), 0};
-        if (eq.mtp >= MP_REVERB && i == 4u)
+        if (EQ_MSEND(eq.mtp) && i == 4u)
             continue;                                      /* (the sends: tracks only) */
         if ((on >> i) & 1u)
             eq_frame(cx - 16, 79, 32, 96, 2, 2, EQ_W, EQ_BG, EQ_BG);
@@ -1698,6 +1688,15 @@ static void eq_draw_mix(void)
                     cv_rrect(x, 146 - h, 9, h, -1, h > 50 ? EQ_ORANGE : EQ_LIME, EQ_BG);
                 else
                     cv_rect(x, 144, 9, 2, EQ_LIME);
+            }
+        } else if (eq.mtp == MP_EQ) {                      /* low, mid, high: up or down from 0 dB (+-12: 26 px) */
+            static const uint8_t B[3] = {EQB_LOW, EQB_MID, EQB_HIGH};
+            int32_t j;
+            cv_rect(cx - 11, 119, 22, 1, EQ_GREY);
+            for (j = 0; j < 3; j++) {
+                int32_t g = eqs.eq[i][B[j]], h = (g < 0 ? -g : g) * 26 / 12;
+                if (h)
+                    cv_rect(cx - 9 + 7 * j, g > 0 ? 119 - h : 120, 5, h, EQ_FADER);
             }
         } else {
             int32_t h;
@@ -1753,13 +1752,42 @@ static void eq_draw_mix(void)
         else eq_pct(c2, sel[MX_LVL] > 0 ? "+" : sel[MX_LVL] < 0 ? "-" : "", sel[MX_LVL], " dB");
         if (!sel[MX_PAN]) str_cpy(c3, "C", sizeof c3);
         else eq_pct(c3, sel[MX_PAN] < 0 ? "L " : "R ", sel[MX_PAN], "%");
-        eq_corners(0, c2, c3, 0);
+        eq_corners(0, 0, c3, c2);                          /* 3 pan, 4 level */
         break;
     case MP_COMP:
         if (!sel[MX_CMP]) str_cpy(c2, "Off", sizeof c2);
         else eq_pct(c2, "Amount ", sel[MX_CMP], "");
-        eq_corners(0, c2, 0, 0);
+        eq_corners(0, 0, 0, c2);
         break;
+    case MP_EQ: {
+        static const char *const N[4] = {"Low ", "Mid ", 0, "High "};
+        const int8_t *e = eqs.eq[n ? first : 0u];
+        char ev[4][24];
+        uint32_t j, hz = EQ_EQF[e[EQB_FREQ] & 7];
+        for (j = 0; j < 4u; j++)
+            if (j != 2u) {
+                char pf[12];
+                str_cpy(pf, N[j], sizeof pf);
+                eq_cat(pf, e[j] > 0 ? "+" : e[j] < 0 ? "-" : "", sizeof pf);
+                eq_pct(ev[j], pf, e[j], " dB");
+            }
+        if (hz < 1000u) {
+            eq_dec(c3, hz);
+        } else {
+            eq_dec(c3, hz / 1000u);
+            if (hz % 1000u) {
+                c4[0] = '.';
+                c4[1] = (char)('0' + hz % 1000u / 100u);
+                c4[2] = 0;
+                eq_cat(c3, c4, sizeof c3);
+            }
+            eq_cat(c3, "k", sizeof c3);
+        }
+        str_cpy(ev[2], "Mid freq ", sizeof ev[2]);
+        eq_cat(ev[2], c3, sizeof ev[2]);
+        eq_corners(ev[0], ev[1], ev[2], ev[3]);
+        break;
+    }
     case MP_REVERB:
         eq_pct(c2, "Size ", eqs.bus[BUS_RSIZE], "");
         eq_pct(c3, "Damp ", eqs.bus[BUS_RDAMP], "");
@@ -1771,7 +1799,8 @@ static void eq_draw_mix(void)
         if (sel[MX_DLY]) eq_pct(c2, "Mix ", sel[MX_DLY], "");
         else str_cpy(c2, "Off", sizeof c2);
         eq_pct(c4, "Feedback ", eqs.bus[BUS_FB], "");
-        eq_corners(EQ_DTYPE[(uint32_t)eqs.bus[BUS_DTYPE] % 3u], n ? c2 : 0, EQ_DTIME[(uint32_t)eqs.bus[BUS_DTIME] % EQ_NDTIME], c4);
+        eq_corners(EQ_DTYPE[(uint32_t)eqs.bus[BUS_DTYPE] % 3u], EQ_DTIME[(uint32_t)eqs.bus[BUS_DTIME] % EQ_NDTIME], c4,
+                   n ? c2 : 0);                            /* 1 type, 2 time, 3 feedback, 4 mix */
     }
 }
 

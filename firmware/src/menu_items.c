@@ -86,18 +86,33 @@ static const uint8_t MI_TAB[MI_COUNT] = {
 #define TUNE_MIN (-50)
 #define TUNE_N 101u
 typedef char mtab_fits_ui[sizeof ui.menu_row >= MTAB_COUNT ? 1 : -1];   /* (ui.c: the row last picked per tab) */
-static uint32_t mtab_first(uint32_t t)                 /* a tab's first row */
+#ifdef EQUATOR                                         /* EQUATOR draws its own screens: STYLE, LARGE and ANIM do
+                                                        * nothing there, so its menu leaves them out */
+#define MI_HIDDEN(row) ((row) == MI_STYLE || (row) == MI_LARGE || (row) == MI_ANIM)
+#else
+#define MI_HIDDEN(row) 0
+#endif
+static uint32_t mtab_row(uint32_t t, uint32_t k)       /* a tab's k-th row shown (MI_COUNT: none) */
 {
-    uint32_t i = 0;
-    while (i < MI_COUNT && MI_TAB[i] != t)
-        i++;
-    return i;
+    uint32_t i;
+    for (i = 0; i < MI_COUNT; i++)
+        if (MI_TAB[i] == t && !MI_HIDDEN(i) && !k--)
+            return i;
+    return MI_COUNT;
 }
-static uint32_t mtab_rows(uint32_t t)                  /* .. and how many it has */
+static uint32_t mtab_first(uint32_t t) { return mtab_row(t, 0); }   /* a tab's first row */
+static uint32_t mtab_rows(uint32_t t)                  /* .. and how many it shows */
 {
     uint32_t i, n = 0;
     for (i = 0; i < MI_COUNT; i++)
-        n += MI_TAB[i] == t;
+        n += MI_TAB[i] == t && !MI_HIDDEN(i);
+    return n;
+}
+static uint32_t mtab_pos(uint32_t row)                 /* a row's place among its tab's rows shown */
+{
+    uint32_t i, n = 0;
+    for (i = 0; i < row && i < MI_COUNT; i++)
+        n += MI_TAB[i] == MI_TAB[row] && !MI_HIDDEN(i);
     return n;
 }
 /* STYLE (ui_style, gfx.c ST_*): FLAT the filled cards; LINE black areas divided by 1 px rules (#50, #57: the 0.9 look)
@@ -176,8 +191,21 @@ static const menu_flag_t *menu_flag(uint32_t row)
 
 /* MENU > LEDS's values: the stored modes in the menu's order (LEDS_MENU: OFF DIM LO DIM HI INV), then 1.5.6's INV LO and
  * INV HI (#212, ui.c ui_leds_inv), appended so that the editor's values 0..3 keep their meaning */
+#ifdef EQUATOR                                         /* EQUATOR: TEXT LO / TEXT HI, the buttons glow and the keys
+                                                        * do not (DIM LO / DIM HI with ui_leds_inv 3 / 4: Felucca
+                                                        * reads that byte in INV only; eq_ui.c eq_leds) */
+#define LEDS_ROWS (LEDS_COUNT + 4u)
+static const char *const LEDS_ROW_N[LEDS_ROWS] = {"OFF", "DIM LO", "DIM HI", "INV", "INV LO", "INV HI", "TEXT LO",
+                                                  "TEXT HI"};
+static uint32_t leds_text(void)                        /* 1 TEXT LO, 2 TEXT HI, 0 neither */
+{
+    return (settings_leds == LEDS_DIM_LO && ui_leds_inv == 3u) ? 1u : (settings_leds == LEDS_DIM && ui_leds_inv == 4u) ? 2u : 0u;
+}
+#else
 #define LEDS_ROWS (LEDS_COUNT + 2u)
 static const char *const LEDS_ROW_N[LEDS_ROWS] = {"OFF", "DIM LO", "DIM HI", "INV", "INV LO", "INV HI"};
+#define leds_text() 0u
+#endif
 
 /* MENU > CONTROL > SELECT (ui.c sel_mode): BPM, PAGE (1.5.5, #188), MODW, VEL (1.5.6, #84), append-only */
 static const char *const SELECT_N[SEL_N] = {"BPM", "PAGE", "MODW", "VEL"};
@@ -212,7 +240,7 @@ static uint32_t menu_get(uint32_t row)
     case MI_LEDS:
         while (i + 1u < LEDS_COUNT && LEDS_MENU[i] != settings_leds)
             i++;
-        return leds_inv() ? LEDS_COUNT - 1u + leds_inv() : i;
+        return leds_text() ? LEDS_COUNT + 1u + leds_text() : leds_inv() ? LEDS_COUNT - 1u + leds_inv() : i;
     }
     return 0;
 }
@@ -296,8 +324,8 @@ static void menu_put(uint32_t row, uint32_t v)
         ui_prefs2 = (uint8_t)((ui_prefs2 & ~((PREF_SEL_PAGE | PREF_SEL_HI) >> 16)) | (v & 1u) << 4 | (v & 2u) << 5);
         break;
     case MI_LEDS:                                      /* (INV LO / INV HI: INV and its level, ui.c ui_leds_inv) */
-        settings_leds = LEDS_MENU[v < LEDS_COUNT ? v : LEDS_COUNT - 1u];
-        ui_leds_inv = (uint8_t)(v < LEDS_COUNT ? 0u : v - (LEDS_COUNT - 1u));
+        settings_leds = LEDS_MENU[v < LEDS_COUNT ? v : v >= LEDS_COUNT + 2u ? v - (LEDS_COUNT + 1u) : LEDS_COUNT - 1u];
+        ui_leds_inv = (uint8_t)(v < LEDS_COUNT ? 0u : v - (LEDS_COUNT - 1u));   /* (TEXT LO / HI: DIM LO / HI, 3 / 4) */
         break;
     case MI_CLICK: case MI_CLKLVL: case MI_COUNTIN: rp_put(row - MI_CLICK, v); break;   /* (at once: click.c, seq.c) */
     case MI_TUNE: song.g[G_TUNE] = (int16_t)((int32_t)v + TUNE_MIN); break;
