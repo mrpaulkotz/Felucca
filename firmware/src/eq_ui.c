@@ -15,6 +15,7 @@
 #include "eq_play.c"
 #include "eq_fx.c"
 #include "eq_pfx.c"
+#include "eq_save.c"
 
 /* ---------------------------------------------------------------- colours --- */
 #define EQ_BG RGB(0x2B, 0x2A, 0x2F)
@@ -40,7 +41,8 @@ static const uint16_t EQ_PC[8] = {   /* part colours A..H */
 static const uint8_t EQ_WHITE[16] = {0, 2, 4, 6, 7, 9, 11, 12, 14, 16, 18, 19, 21, 23, 24, 26};
 
 /* -------------------------------------------------------------- the screens --- */
-enum { EQ_SONG, EQ_PICK, EQ_PART, EQ_SEQ, EQ_MIX, EQ_FX, EQ_CONFIRM };   /* FX: the performance effects */
+enum { EQ_SONG, EQ_PICK, EQ_PART, EQ_SEQ, EQ_MIX, EQ_FX, EQ_CONFIRM, EQ_SONGS };   /* FX: the performance effects;
+                                                                                * SONGS: the 8 song slots */
 /* the Mixer's pages (S) */
 enum { MP_LEVEL, MP_COMP, MP_REVERB, MP_DELAY, MP_N };
 static const char *const EQ_MPN[MP_N] = {"Levels & Pan", "Compressor/Limiter", "Reverb", "Delay"};
@@ -94,6 +96,9 @@ static struct {
     uint8_t fxprev, cprev;           /* the screen FX and the question came from */
     uint8_t cmode;                   /* the question: 0 clear the FX recording, 1 clear what (csel, on S) */
     uint8_t csel;                    /* CL_*: what */
+    uint8_t ssel, sprev;             /* the Songs list: the slot picked, the screen it came from */
+    uint32_t save_t0;                /* SAVE held since (0: up) */
+    uint8_t save_long;               /* held long enough: the Songs list opened */
     uint16_t xheld;                  /* the performance effects at work when last drawn */
     uint32_t rec_t0;                 /* REC down since (held 0.6 s: the question) */
     uint8_t rec_long;                /* .. held that long (its release is no tap) */
@@ -582,6 +587,10 @@ static void eq_turn(uint32_t k, int32_t d)                 /* k: 1..4 the knobs,
     switch (eq.scr) {
     case EQ_MIX: eq_turn_mix(k, d); break;
     case EQ_FX: eq_turn_fx(k, d); break;
+    case EQ_SONGS:
+        if (k == 7u)                                       /* S: the slot */
+            eq.ssel = (uint8_t)eq_clamp((int32_t)eq.ssel + d, 0, EQF_SLOTS - 1);
+        break;
     case EQ_CONFIRM:
         if (eq.cmode && k == 7u)                           /* S: what to clear */
             eq.csel = (uint8_t)eq_clamp((int32_t)eq.csel + d, 0, CL_N - 1);
@@ -623,9 +632,53 @@ static void eq_clear(uint32_t what)                        /* CL_*: the track's 
         }
     eq_message(MSG[what < CL_N ? what : CL_SONG]);
 }
+static void eq_songs_load(void)                            /* OCT+ on the Songs list: the slot's song (empty: a new one) */
+{
+    char m[24];
+    uint32_t t;
+    if (eqf.area[eq.ssel] >= 0) {
+        if (eq_load_song(eq.ssel)) {
+            eq_message("Load failed");
+            return;
+        }
+        str_cpy(m, "Loaded ", sizeof m);
+        eq_cat(m, eqs.name, sizeof m);
+    } else {
+        eq_play_stop();
+        fm1_irq_off();
+        eq_song_new();
+        eqx.nev = 0;
+        eqx.ai = 0;
+        fm1_irq_on();
+        eqs.name[5] = (char)('1' + eq.ssel);
+        for (t = 0; t < EQ_TRACKS; t++)
+            eq_sound(t);
+        eq_mix_apply();
+        eqf.slot = eq.ssel;
+        str_cpy(m, "New song", sizeof m);
+    }
+    eq.cur = 0;
+    eq.start = 0;
+    eq.part = 0;
+    eq.row = 0;
+    eq_go(EQ_SONG);
+    eq_message(m);
+}
+static void eq_save_btn(uint32_t s)                        /* SAVE: the song into slot s */
+{
+    char m[24], t[4];
+    int rc = eq_save_song(s);
+    str_cpy(m, rc ? "Save failed" : "Saved to slot ", sizeof m);
+    if (!rc) {
+        eq_dec(t, s + 1u);
+        eq_cat(m, t, sizeof m);
+    }
+    eq_message(m);
+}
 static void eq_into(void)                                  /* OCT+ */
 {
     switch (eq.scr) {
+    case EQ_SONGS: eq_songs_load(); break;
     case EQ_PICK: eq_pick_act(); break;
     case EQ_SONG:
         if (eq_confirm_pend())
@@ -671,6 +724,7 @@ static void eq_back(void)                                  /* OCT- */
     case EQ_PART: eq_go(EQ_SONG); break;
     case EQ_FX: eq_go(eq.fxprev); break;
     case EQ_CONFIRM: eq_go(eq.cprev); break;
+    case EQ_SONGS: eq_go(eq.sprev); break;
     default: eq.pend = 0;
     }
 }
@@ -795,6 +849,7 @@ static void eq_init(void)
     eq.msel = 1;                                           /* the Mixer: track 1 */
     eqx_init();
     eq_mix_apply();
+    eq_load_last();                                        /* the song saved last (eq_save.c) */
     eq.ready = 1;
     eq.dirty = 1;
 }
@@ -900,6 +955,26 @@ static void eq_input(void)
             eq.fxprev = eq.scr;
             eq_go(EQ_FX);
         }
+    }
+    /* SAVE: a tap saves the song into its slot (on the Songs list: into the slot picked); held 0.6 s, the Songs list */
+    if (eq_down(B_SAVE)) {
+        if (!eq.save_t0) {
+            eq.save_t0 = now | 1u;
+        } else if (!eq.save_long && now - eq.save_t0 > EQ_MS(600u)) {
+            eq.save_long = 1;
+            if (eq.scr != EQ_SONGS && eq.scr != EQ_CONFIRM) {
+                eq.sprev = eq.scr == EQ_PICK ? EQ_SONG : eq.scr;
+                eq.ssel = eqf.slot;
+                eq_go(EQ_SONGS);
+            }
+        }
+    } else {
+        if (eq.save_t0 && !eq.save_long && eq.scr != EQ_CONFIRM) {
+            eq_save_btn(eq.scr == EQ_SONGS ? eq.ssel : eqf.slot);
+            eq.dirty = 1;
+        }
+        eq.save_t0 = 0;
+        eq.save_long = 0;
     }
     /* REC: a tap arms the recording or not; held 0.6 s, the question: clear it? */
     if (eq_down(B_REC)) {
@@ -1094,6 +1169,8 @@ static const char *eq_label(char k)                        /* the control's labe
         return k == '1' ? "Setting" : 0;
     case EQ_CONFIRM:
         return k == 'S' && eq.cmode ? "What" : 0;
+    case EQ_SONGS:
+        return k == 'S' ? "Slot" : 0;
     case EQ_MIX: {
         static const char *const L2[MP_N] = {"Level", "Amount", "Size", "Mix"};
         switch (k) {
@@ -1768,9 +1845,33 @@ static void eq_draw_confirm(void)
     eq_text(227, 205, &AF_EQB, "Oct - Cancel", EQ_W, 2);
 }
 
+/* the Songs list: the 8 slots (the song on screen's marked), S picks; OCT+ loads (an empty slot: a new song), SAVE
+ * saves into it, OCT- back */
+static void eq_draw_songs(void)
+{
+    char b[20], t[4];
+    uint32_t i;
+    eq_bar();
+    eq_title("Songs");
+    for (i = 0; i < EQF_SLOTS; i++) {
+        int32_t y = 55 + 18 * (int32_t)i;
+        eq_dec(t, i + 1u);
+        if (i == eq.ssel)
+            eq_frame(6, y - 3, 228, 20, 4, 2, EQ_W, EQ_BG, EQ_BG);
+        eq_text(16, y, &AF_EQK, t, EQ_GREY, 0);
+        str_cpy(b, eqf.area[i] >= 0 ? eqf.name[i] : "Empty", sizeof b);
+        eq_text(36, y, &AF_EQK, b, eqf.area[i] >= 0 ? EQ_W : EQ_GREY, 0);
+        if (i == eqf.slot)
+            eq_text(224, y, &AF_EQK, "Open", EQ_TEAL, 2);
+    }
+    eq_text(13, 205, &AF_EQK, eqf.area[eq.ssel] >= 0 ? "Oct + Load" : "Oct + New song", EQ_W, 0);
+    eq_text(227, 205, &AF_EQK, "Save: into it", EQ_W, 2);
+}
+
 static void eq_draw_screen(void)
 {
     switch (eq.scr) {
+    case EQ_SONGS: eq_draw_songs(); break;
     case EQ_FX: eq_draw_fx(); break;
     case EQ_CONFIRM: eq_draw_confirm(); break;
     case EQ_PICK: eq_draw_pick(); break;

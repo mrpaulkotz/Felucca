@@ -140,6 +140,10 @@ static int st_save_to(uint32_t obj, const void *src, uint32_t len, int to)
     st_hdr_t h;
     if (obj >= OBJ_COUNT || len > ST_PAYLOAD_MAX || to > 1)
         return -1;
+#ifdef EQUATOR
+    if (obj >= OBJ_PROJECT0 && obj < OBJ_PROJECT0 + 4u)
+        return -1;                                    /* EQUATOR: the project slots hold one of its song areas (eq_save.c) */
+#endif
     cur = st_current(obj, &h);
     seq = cur < 0 ? 0u : h.seq;
     if (to < 0)

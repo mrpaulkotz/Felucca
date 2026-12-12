@@ -645,6 +645,65 @@ int main(int argc, char **argv)
         }
     }
 
+    /* saving: 8 slots in 9 areas (eq_save.c), on the host's RAM flash */
+    {
+        uint32_t c0, c1, i, a0, ok = 1, rot = 0;
+        #define EQ_SNAP() ({ uint32_t c_ = eqf_crc_add(~0u, &eqs, sizeof eqs), k_; \
+            c_ = eqf_crc_add(c_, eq_seqh, sizeof eq_seqh); \
+            for (k_ = 0; k_ < EQ_SEQS; k_++) if (eq_seqh[k_].track != EQ_FREE) \
+                c_ = eqf_crc_add(c_, eq_steps[k_], eq_seqh[k_].len * 8u); \
+            c_ = eqf_crc_add(c_, &song.g[G_BPM], 2); c_ = eqf_crc_add(c_, eqx_ev, eqx.nev * sizeof eqx_ev[0]); \
+            c_ = eqf_crc_add(c_, &trk[2].p[P_ATK], 2); c_ ^ eqx.nev; })
+        eqx_ev[0].t = 4; eqx_ev[0].k = 0; eqx_ev[0].i = 7;   /* an FX recording to keep */
+        eqx_ev[1].t = 9; eqx_ev[1].k = 1; eqx_ev[1].i = 7;
+        eqx.nev = 2;
+        printf("  save: slot 0 -> %d, ", eq_save_song(0));
+        c0 = EQ_SNAP();
+        eq_song_new();
+        song.g[G_BPM] = 77;
+        trk[2].p[P_ATK] = 1;
+        eqx.nev = 0;
+        c1 = EQ_SNAP();
+        printf("emptied (same %u), ", c1 == c0);
+        printf("load -> %d, ", eq_load_song(0));
+        c1 = EQ_SNAP();
+        printf("same %u, events %u\n", c1 == c0, eqx.nev);
+        a0 = (uint32_t)eqf.area[0];
+        for (i = 0; i < 10u; i++) {                            /* saved again and again: the areas take turns */
+            ok &= eq_save_song(0) == 0;
+            rot += (uint32_t)eqf.area[0] != a0;
+            a0 = (uint32_t)eqf.area[0];
+        }
+        for (i = 1; i < EQF_SLOTS; i++) ok &= eq_save_song(i) == 0;   /* all 8 slots, then slot 2 twice more */
+        ok &= eq_save_song(2) == 0;
+        a0 = (uint32_t)eqf.area[2];
+        song.g[G_BPM] = 99;
+        ok &= eq_save_song(2) == 0;
+        printf("  save: 10 saves of slot 0 moved area %u times; all 8 slots and more: ok %u\n", rot, ok);
+        eqf_host(EQF_BASE[eqf.area[2]])[4] ^= 0xFFu;           /* the newest copy of slot 2 torn (its header) */
+        eqf_scan();
+        printf("  save: slot 2 torn: back on its old area %u (want %u); ", eqf.area[2], a0);
+        eq_load_last();
+        printf("power-on loads slot %u, bpm %d (want 2, 102: its older copy was the last whole save)\n", eqf.slot,
+               song.g[G_BPM]);
+        eq_load_song(0);
+        printf("  save: slot 0 loads back the same %u\n", EQ_SNAP() == c0);
+        eq_go(EQ_SONG);
+        fm1_in.buttons |= 1u << panel.btn[B_SAVE];             /* SAVE held: the Songs list */
+        for (k = 0; k < 50u; k++) eq_frame_host();
+        fm1_in.buttons &= ~(1u << panel.btn[B_SAVE]);
+        eq_frame_host();
+        eq_turn_host(EN_SELECT, 3);
+        eq_shot("53_songs");
+        eq_tap(B_SAVE);                                        /* SAVE: into slot 4 */
+        printf("  songs: SAVE on the list -> slot %u, %s\n", eqf.slot, eq.msg);
+        eq_tap(B_OCTDN);
+        eq_shot("54_saved");
+        eq_load_song(0);
+        eqx.nev = 0;
+        #undef EQ_SNAP
+    }
+
     /* melodic <-> drums keeps each kind's steps (eq_set_inst): track 3's sequence, Organ -> Felt kit (edited) -> Organ */
     {
         static eq_step_t keep[EQ_STEPS];
