@@ -61,6 +61,12 @@ static struct {
     uint8_t solo, part;                                     /* solo: part `part` on a loop (the Sequence page) */
     volatile uint32_t tick;                                 /* the step playing (in the song, or in the part) */
     uint32_t acc;                                           /* samples into it */
+    uint32_t uacc;                                          /* an external clock's units into it (then the truth:
+                                                             * acc follows it, so nothing drifts) */
+    volatile uint8_t xsolo, xpart;                          /* what an external Start / Continue plays (the UI sets
+                                                             * them each frame: as a PLAY tap would) */
+    volatile uint32_t xfrom;                                /* .. and where Continue goes on (the song) */
+    volatile uint8_t xstop;                                 /* the external clock stopped it: the UI keeps the place */
     uint32_t step;                                          /* a step's samples now (Half time: 2 .. 4 x a 1/16) */
     uint8_t fired;                                          /* bit per track: its step of this tick has played */
     uint8_t note[EQ_TRACKS][8], nn[EQ_TRACKS];              /* the notes sounding per track, */
@@ -336,10 +342,27 @@ static void eq_click(int accent)
     eqk.amp = accent ? 14000 : 9000;
 }
 
-static void eq_play_block(uint32_t n)
+static void eq_play_begin(int solo, uint32_t part, uint32_t from, int loop);
+/* n: the block's samples; with an external clock (ext: G_CLOCK 1 USB, 2 TRS) units is how far the clock went
+ * (MIDI_CLOCK_GRID a beat, seq.c), else units = n */
+static void eq_play_block(uint32_t n, uint32_t units, uint32_t ext)
 {
-    uint32_t t, step = div_samples(EQ_DIV16) * eqx_half(), p, local;
+    uint32_t t, step = div_samples(EQ_DIV16) * eqx_half(), p, local, nst = 0;
     eqp.step = step;
+    if (ext) {                                              /* the external clock's Start (the top) and Continue */
+        uint32_t r = eq_ext_req;                            /* (where it stopped); its Stop: seq.c seq_stop */
+        eq_ext_req = 0;
+        if (r == 0xFAu || r == 0xFBu) {
+            if (eqp.run)
+                eq_play_end();
+            eq_play_begin(eqp.xsolo, eqp.xpart, r == 0xFAu ? 0u : eqp.xfrom, !eqp.xsolo);
+        }
+    }
+    if (eqp.run && !song.playing) {                         /* Felucca's transport stopped (the clock's Stop, the
+                                                             * clock lost, CLOCK changed) */
+        eq_play_end();
+        eqp.xstop = 1;
+    }
     for (t = 0; t < EQ_TRACKS; t++)
         if (eqp.nn[t]) {
             if (eqp.off[t] <= n)
@@ -356,9 +379,18 @@ static void eq_play_block(uint32_t n)
         eqp.aud_t = 0;
     }
     if (eqp.run) {
-        eqp.acc += n;
-        while (eqp.acc >= step) {
-            eqp.acc -= step;
+        if (ext) {                                          /* a 1/16 is a quarter of the clock's beat */
+            uint32_t u = MIDI_CLOCK_GRID / 4u * eqx_half();
+            eqp.uacc += units;
+            nst = eqp.uacc / u;
+            eqp.uacc %= u;
+            eqp.acc = eqp.uacc * (step / 8u) / (u / 8u);    /* (32 bits: 24000 x 8300 at most) */
+        } else {
+            eqp.acc += n;
+            for (; eqp.acc >= step; nst++)
+                eqp.acc -= step;
+        }
+        while (nst--) {
             if (eqr.cin) {
                 eqr.cin--;
             } else {
@@ -400,15 +432,14 @@ static void eq_play_block(uint32_t n)
             eq_play_track(t, p, local, step);
 }
 
-/* the UI's side (the main loop) */
-static void eq_play_start(int solo, uint32_t part, uint32_t from, int loop)
+/* the UI's side (the main loop), and an external clock's Start / Continue (the ISR) */
+static void eq_play_begin(int solo, uint32_t part, uint32_t from, int loop)
 {
-    fm1_irq_off();
     eqp.solo = (uint8_t)solo;
     eqp.part = (uint8_t)part;
     eqp.loop = (uint8_t)loop;
     eqp.tick = from;
-    eqp.acc = 0;
+    eqp.acc = eqp.uacc = 0;
     eqp.fired = 0;
     eqp.ended = 0;
     eqr.cin = eqr.cin_next;
@@ -421,6 +452,14 @@ static void eq_play_start(int solo, uint32_t part, uint32_t from, int loop)
     eqp.run = 1;
     song.tick = 0;
     song.playing = 1;
+}
+static void eq_play_start(int solo, uint32_t part, uint32_t from, int loop)
+{
+    fm1_irq_off();
+    eq_play_begin(solo, part, from, loop);
+    if (song.g[G_CLOCK])
+        transport_req = 1;                                  /* (an external clock: Felucca waits for its pulses from
+                                                             * now, and stops after 0.5 s without one) */
     fm1_irq_on();
 }
 static void eq_play_stop(void)

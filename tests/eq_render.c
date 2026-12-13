@@ -823,6 +823,61 @@ int main(int argc, char **argv)
         eqs.ivar[2] = (uint8_t)wv;
     }
 
+    /* MIDI clock: MENU > MIDI > CLOCK USB; a Start, then 24 pulses a beat every 21 ms (119 BPM): our steps follow
+     * them; a Stop keeps the place, Continue goes on from it; no pulses for 0.5 s stops it ("No clock") */
+    {
+        uint32_t pu, b, t0;
+        eq_go(EQ_SONG);
+        eq.start = 0;
+        menu_put(MI_CLOCK, 1u);
+        eq_frame_host();
+        eq_blocks(8u);
+        printf("  clock: setting %u, G_CLOCK %d, rows in MIDI %u (", menu_get(MI_CLOCK), song.g[G_CLOCK],
+               mtab_rows(MTAB_MIDI));
+        for (b = 0; b < mtab_rows(MTAB_MIDI); b++)
+            printf("%s%s", b ? ", " : "", MI_NAME[mtab_row(MTAB_MIDI, b)]);
+        printf(")\n");
+        midi_enqueue(0xFu | 0xFAu << 8, 1u);                 /* Start */
+        for (pu = 0; pu < 96u; pu++) {                       /* 4 beats: 16 steps */
+            midi_enqueue(0xFu | 0xF8u << 8, 1u);
+            for (b = 0; b < 29u; b++) {                      /* 21 ms of 32-sample blocks */
+                events_block(32u);
+                if (b % 4u == 3u) fm1_ms++;
+            }
+            fm1_ms += 14u;
+        }
+        printf("  clock: after 96 pulses run %u tick %u (want 15: 95 intervals), BPM %d (want 119), %s\n", eqp.run, eqp.tick,
+               song.g[G_BPM], eqp.solo ? "part" : "song");
+        midi_enqueue(0xFu | 0xFCu << 8, 1u);                 /* Stop */
+        events_block(32u);
+        eq_frame_host();
+        printf("  clock: Stop -> run %u, start %u; ", eqp.run, eq.start);
+        eq_frame_host();
+        t0 = eq.start;
+        midi_enqueue(0xFu | 0xFBu << 8, 1u);                 /* Continue */
+        for (pu = 0; pu < 24u; pu++) {
+            midi_enqueue(0xFu | 0xF8u << 8, 1u);
+            for (b = 0; b < 29u; b++) {
+                events_block(32u);
+                if (b % 4u == 3u) fm1_ms++;
+            }
+            fm1_ms += 14u;
+        }
+        printf("Continue + 24 pulses -> tick %u (want %u: 23 intervals)\n", eqp.tick, t0 + 3u);
+        eq_frame_host();
+        eq_shot("53_song_clock_usb");
+        for (pu = 0; pu < 1600u; pu++) {                     /* the cable pulled: no pulses for 0.8 s */
+            events_block(32u);
+            if (pu % 2u) fm1_ms++;
+        }
+        eq_frame_host();
+        printf("  clock: lost -> run %u, msg \"%s\"\n", eqp.run, eq.msg);
+        menu_put(MI_CLOCK, 0u);
+        eq_frame_host();
+        eq_blocks(8u);
+        printf("  clock: INT again, G_CLOCK %d\n", song.g[G_CLOCK]);
+    }
+
     /* our instruments: each sound alone (track 1, the Mixer flat, no effects), to OUTDIR/../eq_sounds/*.wav; the
      * peak, how long it sounds and (melodic) its pitch from the zero crossings of the first 0.3 s */
     {

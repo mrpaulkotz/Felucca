@@ -1373,7 +1373,9 @@ static int32_t click_beat_now(void)
 
 /* everything that happens between two rendered blocks */
 #ifdef EQUATOR
-static void eq_play_block(uint32_t n);             /* EQUATOR: our sequencer plays the tracks (eq_play.c) */
+static void eq_play_block(uint32_t n, uint32_t units, uint32_t ext);   /* EQUATOR: our sequencer plays the tracks
+                                                                         * (eq_play.c) */
+static volatile uint8_t eq_ext_req;                /* EQUATOR: the external clock's last Start / Continue / Stop */
 #endif
 static void events_block(uint32_t n)
 {
@@ -1463,8 +1465,12 @@ static void events_block(uint32_t n)
             if (clock_mode == source) {
                 if (status == 0xF8u)
                     midi_clock_pulse(ms);
-                else
+                else {
+#ifdef EQUATOR
+                    eq_ext_req = (uint8_t)status;   /* (before the pulses after it in this queue: eq_play_block) */
+#endif
                     midi_clock_transport(status, ms);
+                }
             }
         } else
             midi_event(st, ch, d1, d2);
@@ -1485,7 +1491,7 @@ static void events_block(uint32_t n)
         seq_audition();                               /* (STEP PREVIEW: a step sounds, stopped) */
     chain_tick(clock_mode && chain.running ? midi_seq_preview(&trk[chain.clk], seq_n) : seq_n);
 #ifdef EQUATOR
-    eq_play_block(seq_n);
+    eq_play_block(n, seq_n, clock_mode);           /* (an external clock: seq_n is its units, MIDI_CLOCK_GRID a beat) */
 #else
     for (i = 0; i < NTRK; i++)
         seq_tick(&trk[i], seq_n);

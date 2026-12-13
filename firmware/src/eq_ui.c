@@ -272,8 +272,9 @@ static int eq_confirm_pend(void)
 static void eq_turn_song(uint32_t k, int32_t d)
 {
     switch (k) {
-    case 1:
-        song.g[G_BPM] = (int16_t)eq_clamp(song.g[G_BPM] + d, 40, 240);
+    case 1:                                                /* (an external clock sets it: midi_clock.c) */
+        if (!song.g[G_CLOCK])
+            song.g[G_BPM] = (int16_t)eq_clamp(song.g[G_BPM] + d, 40, 240);
         break;
     case 2:
         eqs.sig = (uint8_t)(((int32_t)eqs.sig + d % (int32_t)EQ_NSIG + (int32_t)EQ_NSIG) % (int32_t)EQ_NSIG);
@@ -848,6 +849,34 @@ static void eq_play_tap(uint32_t now)
     }
 }
 
+/* MENU > MIDI > CLOCK (menu_items.c eq_clock_src): INT, or follow MIDI clock from USB or TRS. Felucca follows it
+ * (midi_clock.c: the tempo from the pulses, Start / Continue / Stop); eq_play.c steps on it. Each frame: the setting
+ * into song.g (Felucca's project value, which a song or project load would change), what an external Start or
+ * Continue plays (as a PLAY tap would: the Sequence page its part on a loop, else the song, Start from the top and
+ * Continue from where it stopped, on a loop: the clock decides when it ends), the place an external Stop left */
+static void eq_clock_ui(void)
+{
+    uint32_t total = eq_song_ticks();
+    int seq = eq.scr == EQ_SEQ || (eq.scr == EQ_FX && eq.fxprev == EQ_SEQ);
+    if ((uint32_t)song.g[G_CLOCK] != eq_clock_src()) {
+        song.g[G_CLOCK] = (int16_t)eq_clock_src();
+        eq.dirty = 1;
+    }
+    if (eqp.xstop) {
+        eqp.xstop = 0;
+        if (!eqp.solo && total)
+            eq.start = eqp.tick % total;                   /* (Continue, or PLAY, goes on from here) */
+        eq.dirty = 1;
+    }
+    eqp.xpart = eq.part;
+    eqp.xfrom = total ? eq.start % total : 0u;
+    eqp.xsolo = (uint8_t)seq;
+    if (clock_lost) {                                      /* PLAY, or a Start, and then no clock for 0.5 s */
+        eq_message(clock_lost == 1u ? "No clock (USB)" : "No clock (TRS)");
+        clock_lost = 0;
+    }
+}
+
 static void eq_init(void)
 {
     uint32_t t;
@@ -1062,6 +1091,7 @@ static void eq_input(void)
         eq_keys_update();                                  /* (the notes may have changed: Auto chords' keys) */
     if (eq.msg_t && !--eq.msg_t)
         eq.dirty = 1;
+    eq_clock_ui();
 
     /* HOME: held, the controls' labels in place of their values; a tap: the Song screen opens the Mixer, any other
      * screen goes back to the Song screen */
@@ -1297,6 +1327,8 @@ static void eq_draw_song(void)
     eq_badge(212, 19, "S");
     eq_badge(13, 193, "1");
     eq_dec(b, eq_bpm());
+    if (song.g[G_CLOCK])                                   /* following MIDI clock: where from */
+        eq_cat(b, song.g[G_CLOCK] == 1 ? " USB" : " TRS", sizeof b);
     eq_lt('1', b, 34, 190, 0);
     eq_lt('2', EQ_SIGS[eqs.sig], 210, 190, 2);
     eq_badge(214, 193, "2");
