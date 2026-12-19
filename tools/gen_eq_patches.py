@@ -97,13 +97,15 @@ def felt_kit(v, lane):
              op(W_SIN, 830 * tune, G(.001, .18, .03), glide=(800 * tune, .02))]
     elif lane == 3:
         o = [op(W_NOISE, 0, G(.001, .14, .032 * dk), filters=[flt(F_BP, 7800, 1.2), flt(F_LP, 6500, 0)], bus=False)]
-    elif lane == 4:                                         # Open hat: the hat's noise, a little lower, ringing on
-        o = [op(W_NOISE, 0, G(.002, .13, .34 * dk), filters=[flt(F_BP, 7200, 1.1), flt(F_LP, 6000, 0)], bus=False),
-             op(W_NOISE, 0, G(.001, .06, .02), filters=[flt(F_BP, 4200, 1.5)], bus=False)]
-    else:                                                   # Cowbell: two squares a fifth-ish apart, through the felt
-        o = [op(W_SQR, 562 * tune, G(.001, .2, .2 * dk), filters=[flt(F_BP, 1300, 1.4)]),
-             op(W_SQR, 845 * tune, G(.001, .15, .16 * dk), filters=[flt(F_BP, 1300, 1.4)]),
-             op(W_NOISE, 0, G(.001, .1, .006), filters=[flt(F_BP, 2600, 1.2)])]
+    elif lane == 4:                                         # Open hat: the hat's noise, lower and darker, ringing on
+        o = [op(W_NOISE, 0, G(.002, .13, .3 * dk), filters=[flt(F_BP, 6400, 1.1), flt(F_LP, 5000, 0)], bus=False),
+             op(W_NOISE, 0, G(.001, .06, .02), filters=[flt(F_BP, 3600, 1.5)], bus=False)]
+    else:                                                   # Cowbell: a soft, earthy bell (agogo-like), no squares:
+        # two sines a fifth-ish apart settling into pitch, a faint triangle partial and a wooden tick, through the felt
+        o = [op(W_SIN, 590 * tune, G(.001, .2, .17 * dk), glide=(562 * tune, .008)),
+             op(W_SIN, 885 * tune, G(.001, .12, .12 * dk), glide=(845 * tune, .008)),
+             op(W_TRI, 1690 * tune, G(.001, .03, .04 * dk)),
+             op(W_NOISE, 0, G(.001, .1, .006), filters=[flt(F_BP, 2200, 1.2)])]
     return patch(o, bus)
 
 
