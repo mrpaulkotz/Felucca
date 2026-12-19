@@ -41,8 +41,9 @@ static const uint16_t EQ_PC[8] = {   /* part colours A..H */
 static const uint8_t EQ_WHITE[16] = {0, 2, 4, 6, 7, 9, 11, 12, 14, 16, 18, 19, 21, 23, 24, 26};
 
 /* -------------------------------------------------------------- the screens --- */
-enum { EQ_SONG, EQ_PICK, EQ_PART, EQ_SEQ, EQ_MIX, EQ_FX, EQ_CONFIRM, EQ_SONGS };   /* FX: the performance effects;
-                                                                                * SONGS: the 8 song slots */
+enum { EQ_SONG, EQ_PICK, EQ_PART, EQ_SEQ, EQ_MIX, EQ_FX, EQ_CONFIRM, EQ_SONGS, EQ_COPY };   /* FX: the performance
+                                                                       * effects; SONGS: the 8 song slots; COPY: the
+                                                                       * track's sequence to another part */
 /* the Mixer's pages (S) */
 enum { MP_LEVEL, MP_REVERB, MP_DELAY, MP_COMP, MP_EQ, MP_N };
 static const char *const EQ_MPN[MP_N] = {"Levels & Pan", "Reverb", "Delay", "Compressor/Limiter", "EQ"};
@@ -115,6 +116,9 @@ static struct {
     uint8_t lt;                      /* the track the live keys held play */
     uint32_t lprev;                  /* the live keys held, as sent */
     uint8_t cshown;                  /* the count-in as drawn */
+    uint32_t seq_t0;                 /* SEQ down since (the Part screen: held 0.6 s, Copy sequence) */
+    uint8_t seq_long;
+    uint8_t kn, ksel, kitem[EQ_PARTS];   /* Copy sequence: the parts it can go to, the one picked */
     uint8_t oct_hold, oct_used;      /* OCT+ down on the Song screen (it acts when let go); ④ turned meanwhile (the
                                       * block moved: no OCT+ of its own) */
     char msg[24];
@@ -297,6 +301,53 @@ static void eq_block_move(int32_t d)
     fm1_irq_on();
     eq.cur = (uint8_t)to;
     eq.pend = 0;
+}
+
+/* SEQ held on the Part screen: Copy sequence, the selected track's to another part (④ picks it) */
+static void eq_copy_open(void)
+{
+    uint32_t p;
+    eq.kn = 0;
+    for (p = 0; p < EQ_PARTS; p++)
+        if (p != eq.part && ((eqs.used >> p) & 1u))
+            eq.kitem[eq.kn++] = (uint8_t)p;
+    if (!eq.kn) {
+        eq_message("No other part");
+        return;
+    }
+    eq.ksel = 0;
+    eq_go(EQ_COPY);
+}
+/* .. OCT+: track eq.row's sequence in part eq.part copied into part q's. Its own sequence there is overwritten; one
+ * another part plays too is left to it, and part q gets a new copy */
+static void eq_copy_do(uint32_t q)
+{
+    uint32_t t = eq.row, src = eqs.pseq[eq.part][t], dst = eqs.pseq[q][t], p, shared = 0;
+    char m[24];
+    if (src == dst) {
+        eq_message("The same sequence");
+        return;
+    }
+    for (p = 0; p < EQ_PARTS; p++)
+        shared |= p != q && ((eqs.used >> p) & 1u) && eqs.pseq[p][t] == dst;
+    fm1_irq_off();                                         /* (the player reads them) */
+    if (shared) {
+        int s = eq_seq_new(t, (int)src);
+        if (s >= 0)
+            eqs.pseq[q][t] = (uint8_t)s;
+        fm1_irq_on();
+        if (s < 0) {
+            eq_message("No room for a sequence");
+            return;
+        }
+    } else {
+        eq_seqh[dst] = eq_seqh[src];
+        memcpy(eq_steps[dst], eq_steps[src], sizeof eq_steps[dst]);
+        fm1_irq_on();
+    }
+    str_cpy(m, "Copied to Part A", sizeof m);
+    m[15] = (char)('A' + q);
+    eq_message(m);
 }
 
 /* ----------------------------------------------------------------- input --- */
@@ -653,6 +704,10 @@ static void eq_turn(uint32_t k, int32_t d)                 /* k: 1..4 the knobs,
         if (k == 7u || k == 4u)                            /* S or ④: what */
             eq.csel = (uint8_t)eq_clamp((int32_t)eq.csel + d, 0, (int32_t)eq.cn - 1);
         break;
+    case EQ_COPY:                                          /* ④: the part */
+        if (k == 4)
+            eq.ksel = (uint8_t)eq_clamp((int32_t)eq.ksel + d, 0, (int32_t)eq.kn - 1);
+        break;
     case EQ_PICK:                                          /* ④: the item */
         if (k == 4)
             eq.psel = (uint8_t)eq_clamp((int32_t)eq.psel + d, 0, (int32_t)eq.pn - 1);
@@ -832,6 +887,10 @@ static void eq_into(void)                                  /* OCT+ */
     switch (eq.scr) {
     case EQ_SONGS: eq_songs_load(); break;
     case EQ_PICK: eq_pick_act(); break;
+    case EQ_COPY:
+        eq_go(EQ_PART);
+        eq_copy_do(eq.kitem[eq.ksel < eq.kn ? eq.ksel : 0u]);
+        break;
     case EQ_SONG:
         if (eq_confirm_pend())
             break;
@@ -890,6 +949,7 @@ static void eq_back(void)                                  /* OCT- */
     case EQ_FX: eq_go(eq.fxprev); break;
     case EQ_CONFIRM: eq_go(eq.cprev); break;
     case EQ_SONGS: eq_go(eq.sprev); break;
+    case EQ_COPY: eq_go(EQ_PART); break;
     default: eq.pend = 0;
     }
 }
@@ -1141,10 +1201,25 @@ static void eq_input(void)
     if (eq_btn(pressed, B_FX)) {                           /* FX: the performance effects, and back */
         if (eq.scr == EQ_FX) {
             eq_go(eq.fxprev);
-        } else if (eq.scr != EQ_CONFIRM) {
+        } else if (eq.scr != EQ_CONFIRM && eq.scr != EQ_COPY) {
             eq.fxprev = eq.scr;
             eq_go(EQ_FX);
         }
+    }
+    /* SEQ held 0.6 s on the Part screen: Copy sequence */
+    if (eq_down(B_SEQ)) {
+        if (!eq.seq_t0) {
+            eq.seq_t0 = now | 1u;
+        } else if (!eq.seq_long && now - eq.seq_t0 > EQ_MS(600u)) {
+            eq.seq_long = 1;
+            if (eq.scr == EQ_PART) {
+                eq_copy_open();
+                eq.dirty = 1;
+            }
+        }
+    } else {
+        eq.seq_t0 = 0;
+        eq.seq_long = 0;
     }
     /* SAVE: a tap saves the song into its slot (on the Songs list: into the slot picked); held 0.6 s, the Songs list */
     if (eq_down(B_SAVE)) {
@@ -1357,6 +1432,8 @@ static const char *eq_label(char k)                        /* the control's labe
     switch (eq.scr) {
     case EQ_PICK:
         return k == '4' ? "Choose" : 0;
+    case EQ_COPY:
+        return k == '4' ? "To part" : 0;
     case EQ_PART:
         return k == '3' ? "Bars" : k == '4' ? "Track" : 0;
     case EQ_FX:
@@ -2074,9 +2151,42 @@ static void eq_draw_songs(void)
     eq_text(227, 205, &AF_EQK, "Save: into it", EQ_W, 2);
 }
 
+/* Copy sequence: from the part and track on screen, to the part ④ picks (the parts there are, the current one left
+ * out) */
+static void eq_draw_copy(void)
+{
+    static const int16_t Y[3] = {104, 138, 172};
+    char b[32], t[4];
+    uint32_t k, top = eq.ksel > 2u ? eq.ksel - 2u : 0u;
+    eq_bar();
+    eq_title("Copy sequence");
+    str_cpy(b, "Track ", sizeof b);
+    eq_dec(t, eq.row + 1u);
+    eq_cat(b, t, sizeof b);
+    eq_cat(b, " of Part ", sizeof b);
+    t[0] = (char)('A' + eq.part);
+    t[1] = 0;
+    eq_cat(b, t, sizeof b);
+    eq_cat(b, ", to", sizeof b);
+    eq_text(13, 64, &AF_EQK, b, EQ_GREY, 0);
+    for (k = 0; k < 3u && top + k < eq.kn; k++) {
+        str_cpy(b, "Part A", sizeof b);
+        b[5] = (char)('A' + eq.kitem[top + k]);
+        if (top + k == eq.ksel)
+            eq_frame(6, Y[k] - 7, 223, 30, 3, 2, EQ_W, EQ_BG, EQ_BG);
+        eq_text(15, Y[k] - 2, &AF_EQB, b, EQ_W, 0);
+    }
+    eq_text(13, 205, &AF_EQK, "Oct + Copy   Oct - Cancel", EQ_W, 0);
+    str_cpy(b, "Part A", sizeof b);
+    b[5] = (char)('A' + eq.kitem[eq.ksel < eq.kn ? eq.ksel : 0u]);
+    eq_lt('4', b, 213, 212, 2);
+    eq_badge(218, 215, "4");
+}
+
 static void eq_draw_screen(void)
 {
     switch (eq.scr) {
+    case EQ_COPY: eq_draw_copy(); break;
     case EQ_SONGS: eq_draw_songs(); break;
     case EQ_FX: eq_draw_fx(); break;
     case EQ_CONFIRM: eq_draw_confirm(); break;

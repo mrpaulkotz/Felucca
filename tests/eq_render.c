@@ -203,6 +203,19 @@ int main(int argc, char **argv)
     eq_turn_host(EN_ALGO, 2);                                  /* A: Ney */
     eq_shot("21_inst_pad");
     eq_tap(B_OCTDN);
+    {                                                          /* SEQ held on the Part screen: Copy sequence, to C */
+        uint32_t i, n = 0, was = eqs.pseq[2][1];
+        fm1_in.buttons |= 1u << panel.btn[B_SEQ];
+        for (k = 0; k < 50u; k++) eq_frame_host();
+        fm1_in.buttons &= ~(1u << panel.btn[B_SEQ]);
+        eq_frame_host();
+        eq_turn_host(EN_K4, 1);
+        eq_shot("22a_copy_seq");
+        eq_tap(B_OCTUP);
+        for (i = 0; i < EQ_STEPS; i++) n += eq_steps[eqs.pseq[2][1]][i].m.note > EQ_TIE;
+        printf("  copy sequence: track 2 of A to C: notes there %u (want 4), len %u (want %u), slot kept %u, scr %u (%s)\n",
+               n, eq_seqh[eqs.pseq[2][1]].len, eq_seqh[eqs.pseq[0][1]].len, eqs.pseq[2][1] == was, eq.scr, eq.msg);
+    }
     fm1_in.buttons |= 1u << panel.btn[B_SCL];                 /* SCL held: mute tracks 2 and 4 */
     eq_frame_host();
     eq_white(1); eq_white(3);
