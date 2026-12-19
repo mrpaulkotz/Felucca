@@ -75,15 +75,19 @@ static const uint8_t EQ_ENVP[4] = {P_ATK, P_DEC, P_REL, P_SUS};   /* the Instrum
  * - the FX screen: Clear performance FX */
 enum { CL_SEQ, CL_TRACK, CL_PART, CL_SONG, CL_DEL_SONG, CL_DEL_PART, CL_PFX, CL_N };
 enum { PK_ADD, PK_CHANGE, PK_NEW };                        /* the lists (the prototype's openPick modes) */
-#define IT_NEWPART 0x80u                                   /* list items: New part, Blank part, Part L, Copy Part L */
+#define IT_NEWPART 0x80u                                   /* list items: New part, Blank part, Part L, Copy Part L, */
 #define IT_BLANK 0x81u
+#define IT_SEED 0x90u                                      /* Seed: g (0x90 + g; checked before IT_PART / IT_COPY) */
+#define IT_IS_SEED(it) (((it) & 0xF0u) == IT_SEED)
 #define IT_PART 0x40u
 #define IT_COPY 0x20u
 static struct {
     uint8_t ready, scr, cur, labels, dirty;
     uint8_t pend;                    /* ④ on the Song screen past the parts: 1 "+" New part, 2 "-" Remove block */
     uint32_t start;                  /* the song position Play starts from (S jogs it by bars) */
-    uint8_t pmode, pret, psel, pn, pitem[EQ_PARTS + 2];
+    uint8_t pmode, pret, psel, pn, pitem[EQ_PARTS + 2 + EQ_NSEED];
+    uint8_t pv, pv_item;             /* a seed's preview (SCL held on it): its part + 1 (0 none), the item it is of */
+    uint32_t rs;                     /* the seeds' random numbers */
     uint8_t part, row;               /* the part being edited, its track */
     uint8_t lane, cursor, tp, edit;  /* the Sequence page: the lane, the step, the page (0 Sequence), note edit */
     uint8_t sel;                     /* SCL held: keys 1-4 mute tracks */
@@ -124,7 +128,17 @@ static struct {
     char msg[24];
 } eq;
 
-static void eq_go(uint32_t s) { eq.scr = (uint8_t)s; eq.pend = 0; eq.edit = 0; eq.rarm = 0; eq.dirty = 1; }
+static void eq_pv_drop(void);
+static void eq_go(uint32_t s)
+{
+    if (s != EQ_PICK)
+        eq_pv_drop();                                      /* (a seed's preview not kept: gone with the list) */
+    eq.scr = (uint8_t)s;
+    eq.pend = 0;
+    eq.edit = 0;
+    eq.rarm = 0;
+    eq.dirty = 1;
+}
 static void eq_message(const char *m) { str_cpy(eq.msg, m, sizeof eq.msg); eq.msg_t = 90; eq.dirty = 1; }
 
 static uint32_t eq_slot(void) { return eqs.pseq[eq.part][eq.row]; }   /* the sequence being edited */
@@ -185,11 +199,14 @@ static int eq_first_on(void)                               /* the first step on 
 static void eq_pick_open(uint32_t mode, uint32_t ret)
 {
     uint32_t p;
+    eq_pv_drop();
     eq.pmode = (uint8_t)mode;
     eq.pret = (uint8_t)ret;
     eq.pn = 0;
     if (mode == PK_NEW) {
-        eq.pitem[eq.pn++] = IT_BLANK;                      /* (the genre seeds come later) */
+        eq.pitem[eq.pn++] = IT_BLANK;
+        for (p = 0; p < EQ_NSEED; p++)                     /* the genre seeds */
+            eq.pitem[eq.pn++] = (uint8_t)(IT_SEED + p);
         for (p = 0; p < EQ_PARTS; p++)
             if (eqs.used & (1u << p))
                 eq.pitem[eq.pn++] = (uint8_t)(IT_COPY | p);
@@ -207,6 +224,7 @@ static void eq_item_label(uint32_t it, char *b)
 {
     if (it == IT_NEWPART) str_cpy(b, "New part", 16);
     else if (it == IT_BLANK) str_cpy(b, "Blank part", 16);
+    else if (IT_IS_SEED(it)) { str_cpy(b, "Seed: ", 16); eq_cat(b, EQ_SEEDS[it & 15u].name, 16); }
     else if (it & IT_PART) { str_cpy(b, "Part A", 16); b[5] = (char)('A' + (it & 7u)); }
     else { str_cpy(b, "Copy Part A", 16); b[10] = (char)('A' + (it & 7u)); }
 }
@@ -229,12 +247,22 @@ static void eq_pick_act(void)
         eq_pick_open(PK_NEW, eq.pmode);
         return;
     }
-    if (it & IT_PART) {
+    if (IT_IS_SEED(it)) {                                  /* a seed: the variation heard, else a new one */
+        if (eq.pv && eq.pv_item == it) {
+            eq_play_stop();
+            p = eq.pv - 1;
+            eq.pv = 0;
+        } else {
+            eq_pv_drop();
+            p = eq_part_seed(&EQ_SEEDS[it & 15u], &eq.rs);
+        }
+    } else if (it & IT_PART) {
         eq_place(eq.pmode, it & 7u);
         eq_go(EQ_SONG);
         return;
+    } else {
+        p = eq_part_new(it == IT_BLANK ? -1 : (int)(it & 7u));   /* Blank or Copy: a new letter */
     }
-    p = eq_part_new(it == IT_BLANK ? -1 : (int)(it & 7u));  /* Blank or Copy: a new letter */
     if (p < 0) {
         eq_message("No room for a part");
         return;
@@ -243,6 +271,38 @@ static void eq_pick_act(void)
     eq.part = (uint8_t)p;                                  /* on into the new part */
     eq.row = 0;
     eq_go(EQ_PART);
+}
+
+/* holding SCL on a seed plays a part made from it, on a loop (4 bars), from the start; letting go stops it and keeps
+ * it, so that OCT+ makes the part heard. Another item, or leaving the list, unmakes it */
+static void eq_pv_drop(void)
+{
+    if (!eq.pv)
+        return;
+    eq_play_stop();
+    fm1_irq_off();
+    eq_part_drop(eq.pv - 1u);
+    fm1_irq_on();
+    eq.pv = 0;
+}
+static void eq_pv_start(void)
+{
+    uint32_t it = eq.pitem[eq.psel];
+    int p;
+    if (!IT_IS_SEED(it))
+        return;
+    if (!eq.pv || eq.pv_item != it) {
+        eq_pv_drop();
+        p = eq_part_seed(&EQ_SEEDS[it & 15u], &eq.rs);
+        if (p < 0) {
+            eq_message("No room for a part");
+            return;
+        }
+        eq.pv = (uint8_t)(p + 1);
+        eq.pv_item = (uint8_t)it;
+    }
+    eq_play_stop();
+    eq_play_start(1, eq.pv - 1u, 0, 1);
 }
 
 /* ④'s choices on a block: the parts made, then "+" while a letter is free, then "-" while there are 2 blocks */
@@ -729,9 +789,16 @@ static void eq_turn(uint32_t k, int32_t d)                 /* k: 1..4 the knobs,
         if (k == 4)
             eq.ksel = (uint8_t)eq_clamp((int32_t)eq.ksel + d, 0, (int32_t)eq.kn - 1);
         break;
-    case EQ_PICK:                                          /* ④: the item */
-        if (k == 4)
+    case EQ_PICK:                                          /* ④: the item (a preview: the new one's, if a seed) */
+        if (k == 4) {
+            uint32_t was = eq.psel;
             eq.psel = (uint8_t)eq_clamp((int32_t)eq.psel + d, 0, (int32_t)eq.pn - 1);
+            if (eq.psel != was) {
+                eq_pv_drop();
+                if (eq.sel)
+                    eq_pv_start();
+            }
+        }
         break;
     case EQ_PART: eq_turn_part(k, d); break;
     case EQ_SEQ: eq_turn_seq(k, d); break;
@@ -1331,6 +1398,13 @@ static void eq_input(void)
     }
     if (eq.sel != (uint8_t)eq_down(B_SCL)) {
         eq.sel = (uint8_t)eq_down(B_SCL);
+        eq.rs = eq.rs * 1664525u + now;                    /* (the seeds' numbers: from when SCL moved) */
+        if (eq.scr == EQ_PICK) {                           /* on a seed: its preview, while held */
+            if (eq.sel)
+                eq_pv_start();
+            else if (eq.pv)
+                eq_play_stop();
+        }
         eq.dirty = 1;
     }
     eq_live_keys();
@@ -1691,6 +1765,12 @@ static void eq_draw_pick(void)
     eq_item_label(eq.pitem[eq.psel], b);                   /* ④ the item */
     eq_lt('4', b, 213, 212, 2);
     eq_badge(218, 215, "4");
+    if (IT_IS_SEED(eq.pitem[eq.psel]))                     /* a seed: how to hear it */
+        eq_text(10, 214, &AF_EQB, eq.pv && eqp.run ? "Playing" : "Hold SCL", EQ_INACT, 0);
+    if (eq.pv && eqp.run) {                                /* a seed's preview: where it is in its 4 bars */
+        uint32_t n = eq_ptk(eq.pv - 1u);
+        cv_rect(0, 10, (int32_t)(240u * (eqp.tick % (n ? n : 1u)) / (n ? n : 1u)), 2, EQ_W);
+    }
 }
 
 /* x the times a sequence plays in one block of its part ("x1", "x1.5", "x0.33": cut off when not whole) */

@@ -1264,5 +1264,75 @@ int main(int argc, char **argv)
             printf("\n");
         }
     }
+    {   /* New part from a genre seed: the list, SCL held previews (another seed while held: a new preview), let go
+         * keeps it, OCT+ makes the part heard; OCT+ on a seed not heard makes a new one; leaving drops a preview */
+        static const char *const KN[6] = {"kit", "mallet", "organ", "perc", "pad", "voices"};
+        uint32_t t, i, free0, pv1;
+        int p;
+        eq_go(EQ_SONG);
+        eqs.instr[0] = 0; eqs.instr[1] = 1; eqs.instr[2] = 2; eqs.instr[3] = 4;   /* kit, mallet, organ, pad */
+        eq.cur = 0;
+        free0 = eq_free_slots();
+        eq_pick_open(PK_NEW, PK_CHANGE);
+        eq_frame_host();
+        eq_turn_host(EN_K4, 1);                            /* Seed: Calypso */
+        eq_shot("58_new_part_seed");
+        fm1_in.buttons |= 1u << panel.btn[B_SCL];          /* SCL held: Calypso plays */
+        eq_frame_host();
+        eq_blocks(400u);
+        eq_frame_host();
+        printf("  seed preview: playing %u solo %u part %c, free slots %u (was %u)\n", eqp.run, eqp.solo,
+               'A' + (eq.pv ? eq.pv - 1 : 0), eq_free_slots(), free0);
+        eq_shot("59_seed_preview");
+        pv1 = eq.pv;
+        eq_turn_host(EN_K4, 1);                            /* Cumbia, still held: a new preview */
+        eq_blocks(200u);
+        printf("  seed preview: Cumbia part %c (Calypso's was %c), playing %u, free slots %u\n",
+               'A' + eq.pv - 1, 'A' + pv1 - 1, eqp.run, eq_free_slots());
+        fm1_in.buttons &= ~(1u << panel.btn[B_SCL]);       /* let go: stops, kept */
+        eq_frame_host();
+        pv1 = eq.pv;
+        printf("  seed preview: let go, playing %u, kept %u\n", eqp.run, eq.pv != 0);
+        eq_tap(B_OCTUP);                                   /* OCT+: the part heard */
+        p = eq.part;
+        printf("  seed Cumbia: part %c (heard %c), screen %u (part %u), block %u is %c, preview %u\n", 'A' + p,
+               'A' + pv1 - 1, eq.scr, EQ_PART, eq.cur, 'A' + eqs.block[eq.cur], eq.pv);
+        for (t = 0; t < EQ_TRACKS; t++) {
+            const eq_seqh_t *h = &eq_seqh[eqs.pseq[p][t]];
+            const eq_step_t *q = eq_steps[eqs.pseq[p][t]];
+            printf("    %-6s len %u %s swing %u:", KN[EQ_INST[eqs.instr[t]].kind], h->len, EQ_SIGS[h->sig], h->swing);
+            for (i = 0; i < h->len; i++) {
+                if (!eq_inst_melodic(eqs.instr[t])) {
+                    uint32_t l;
+                    printf(" ");
+                    for (l = 0; l < 4u; l++) printf("%c", ".gxX"[EQ_LV(q[i].lane[l])]);
+                } else if (q[i].m.note > EQ_TIE) {
+                    printf(" %u/%u", q[i].m.note, q[i].m.lv);
+                    if (q[i].m.chord) printf("(%s)", EQ_CHORDS[q[i].m.chord].name);
+                } else {
+                    printf(" %s", q[i].m.note ? "T" : ".");
+                }
+            }
+            printf("\n");
+        }
+        eq_shot("60_seed_part");
+        eq_go(EQ_SONG);                                    /* OCT+ on Highlife, not heard: a new one, 6/8 x 12 */
+        eq_pick_open(PK_NEW, PK_ADD);
+        eq_turn_host(EN_K4, 5);
+        eq_tap(B_OCTUP);
+        printf("  seed Highlife: part %c, kit len %u %s, block %u of %u\n", 'A' + eq.part,
+               eq_seqh[eqs.pseq[eq.part][0]].len, EQ_SIGS[eq_seqh[eqs.pseq[eq.part][0]].sig], eq.cur + 1u, eqs.nblock);
+        free0 = eq_free_slots();
+        eq_go(EQ_SONG);                                    /* a preview, then OCT-: gone */
+        eq_pick_open(PK_NEW, PK_ADD);
+        eq_turn_host(EN_K4, 13);
+        fm1_in.buttons |= 1u << panel.btn[B_SCL];
+        eq_frame_host();
+        fm1_in.buttons &= ~(1u << panel.btn[B_SCL]);
+        eq_frame_host();
+        printf("  seed preview of %s, then OCT-:", EQ_SEEDS[eq.pitem[eq.psel] & 15u].name);
+        eq_tap(B_OCTDN);
+        printf(" preview %u, free slots %u (was %u), parts used %02x\n", eq.pv, eq_free_slots(), free0, eqs.used);
+    }
     return 0;
 }

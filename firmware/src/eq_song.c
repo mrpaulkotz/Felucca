@@ -329,7 +329,7 @@ static const eq_chord_t EQ_CHORDS[] = {
     {"maj 13", 5, {0, 4, 11, 14, 21}}, {"Quartal", 4, {0, 5, 10, 15}},
     {"Custom", 1, {0}}};
 #define EQ_NCHORD (sizeof EQ_CHORDS / sizeof EQ_CHORDS[0])
-enum { EQC_SINGLE, EQC_AUTO, EQC_MAJOR, EQC_MAJ7 = 7, EQC_MIN7, EQC_7, EQC_M7B5 = 20 };
+enum { EQC_SINGLE, EQC_AUTO, EQC_MAJOR, EQC_SUS2 = 4, EQC_MAJ7 = 7, EQC_MIN7, EQC_7, EQC_M7B5 = 20 };
 #define EQC_CUSTOM (EQ_NCHORD - 1u)
 #define EQ_CIV_LO (-12)                                    /* a custom chord's notes: -12 .. +24 from the root */
 #define EQ_CIV_HI 24
@@ -466,4 +466,191 @@ static void eq_civ_seed(eq_step_t *s, uint32_t ci, uint32_t p, uint32_t t)
     uint32_t k;
     for (k = 0; k < 4u; k++)
         s->m.civ[k] = (int8_t)(k + 1u < c->n ? c->iv[k + 1u] : EQ_CIV_OFF);
+}
+
+/* ------------------------------------------------------------------ seeds --- */
+/* genre templates from near the equator (the prototype's SEEDS): New part > Seed: a part made from one, each track by
+ * its instrument. Drum and percussion lanes (ours: kit Kick Snare Rim Hat Open hat Cowbell; percussion Conga hi,
+ * Conga lo, Guiro, Shaker, Wood block, Log; 0 none): X Accent, x Neutral, g Ghost, ? maybe (Neutral, half the time),
+ * o maybe (Ghost, a third of the time), . rest. Mallet and Voices walk the scale on the mel rhythm; the Organ plays
+ * held notes (tied over seg steps) or stabs on its rhythm, on the progression (scale degrees); the Pad holds the
+ * progression too, with its chords (diatonic, sevenths) when the scale has 7 notes */
+enum { EQO_PAD, EQO_STAB };
+typedef struct {
+    const char *name;
+    uint8_t sig, len, swing, root, n;                      /* (sig: EQ_SIGS) */
+    int8_t scale[7];
+    const char *drum[6], *perc[6], *mel;
+    uint8_t ostyle;
+    const char *orhythm;
+    uint8_t prog[4], np, seg;
+} eq_seed_t;
+static const eq_seed_t EQ_SEEDS[] = {
+    {"Calypso", 2, 16, 54, 72, 7, {0, 2, 4, 5, 7, 9, 11},
+     {"X...x...X...x...", "....X..g....X..g", "..x..x....x..x..", "gxgxgxgxgxgxgxgx"},
+     {"...x..x....x..x.", "x.......x.......", 0, ".x.x.x.x.x.x.x.x"},
+     "x.xx.x.?x.xx.?.x", EQO_STAB, "..x...x...x...x.", {0, 3, 4, 0}, 4, 4},
+    {"Cumbia", 2, 16, 50, 69, 7, {0, 2, 3, 5, 7, 8, 10},
+     {"X.......x.......", "....x.......x...", "..o...o...o...o.", "..x...x...x...x."},
+     {"..x..x....x..x..", "x.......x.......", "X.gxX.gxX.gxX.gx"},
+     "x.?.x.x.?.x.x?..", EQO_STAB, "..x...x...x...x.", {0, 5, 6, 4}, 4, 4},
+    {"Samba", 0, 16, 56, 67, 7, {0, 2, 4, 5, 7, 9, 10},
+     {"g...X...g...X...", "xgxxxgxxxgxxxgxx", "X.X..X.X.X.X..X.", "o.o.o.o.o.o.o.o."},
+     {"....x..?....x..?", "..x.......x.....", 0, "xgxgxgxgxgxgxgxg"},
+     "x.?x.?x.?.x?.x.?", EQO_PAD, 0, {0, 4}, 2, 8},
+    {"Baiao", 0, 16, 52, 69, 7, {0, 2, 4, 6, 7, 9, 10},
+     {"X..x....X..x....", "....x.......x...", 0, "xgXgxgXgxgXgxgXg"},
+     {0, "X..x....X..x....", 0, "xgXgxgXgxgXgxgXg"},
+     "x.x.?x.x?.x.?x.x", EQO_PAD, 0, {0, 4}, 2, 8},
+    {"Highlife", 4, 12, 50, 67, 5, {0, 2, 4, 7, 9},
+     {"X.....x.....", "...x.....x..", "X.x.xx.x.x.x", "..o..o..o..o"},
+     {"...x.....x.x", "x.....x..x..", 0, "xggxggxggxgg"},
+     "x.?x.?x.x?.x", EQO_PAD, 0, {0, 3}, 2, 6},
+    {"Afrobeat", 2, 16, 58, 62, 7, {0, 2, 3, 5, 7, 9, 10},
+     {"X.....x...x.....", "....x..g....x.g.", "..x.......x..x..", "xgxgxxgxxgxgxxgx"},
+     {"..x...x..x....x.", "x.....x.........", 0, "xgxgxgxgxgxgxgxg"},
+     "x.x.?.x.x.?.x.x.", EQO_STAB, "..x.x..x..x.x..x", {0, 3}, 2, 8},
+    {"Soukous", 2, 16, 50, 76, 7, {0, 2, 4, 5, 7, 9, 11},
+     {"X...x...X...x...", "....x.......x...", "xgxgxgxgxgxgxgxg", "x.x.x.x.x.x.x.x."},
+     {"..x..x....x..x.."},
+     "xxxxxxxxx?x?xxx?", EQO_PAD, 0, {0, 3, 4, 3}, 4, 4},
+    {"Maqsum", 2, 16, 50, 62, 7, {0, 1, 4, 5, 7, 8, 10},
+     {"X.......x.......", "..x...x.....x...", "o..o..o..o..o..o", ".o.o.o.o.o.o.o.o"},
+     {"..x...x.....x...", "X.......x.......", 0, "xgxgxgxgxgxgxgxg"},
+     "x.x?x.x.x?x.xx.?", EQO_PAD, 0, {0}, 1, 16},
+    {"Benga", 2, 16, 50, 69, 7, {0, 2, 4, 5, 7, 9, 11},
+     {"X.x.X.x.X.x.X.x.", "....x.......x...", "..x...x...x...x.", "gxgxgxgxgxgxgxgx"},
+     {0, 0, 0, "xgxgxgxgxgxgxgxg"},
+     "x.x.x?x.x.x.x?x.", EQO_STAB, "x.x.x.x.x.x.x.x.", {0, 4, 3, 4}, 4, 4},
+    {"Khaleeji", 4, 12, 50, 64, 7, {0, 1, 3, 5, 7, 8, 10},
+     {"X.....x.x...", "...x.....x..", "...X.....X..", "..o..o..o..o"},
+     {"...x..x..x..", "X.....x.x...", 0, "xggxggxggxgg"},
+     "x.?x.x?.x.x.", EQO_PAD, 0, {0}, 1, 12},
+    {"Bhangra", 2, 16, 58, 74, 7, {0, 2, 4, 5, 7, 9, 10},
+     {"X.....x...X.....", "....X.......X...", "..x..x.x..x..x.x", "x.x.x.x.x.x.x.x."},
+     {"..x..x.x..x..x.x", "X.....x...X.....", 0, ".x.x.x.x.x.x.x.x"},
+     "xx.xx.x.xx.xx.x.", EQO_PAD, 0, {0, 4}, 2, 8},
+    {"Carnatic", 2, 16, 50, 62, 7, {0, 1, 4, 5, 7, 8, 11},
+     {"X.......x..x....", "..x.x.....x.x...", "x..x..x.x..x..x.", "o.o.o.o.o.o.o.o."},
+     {"x..x..x.x..x..x.", "X.......x......."},
+     "x.xx.xx.x.xx.xx.", EQO_PAD, 0, {0, 4}, 2, 8},
+    {"Gamelan", 2, 16, 50, 64, 5, {0, 1, 3, 7, 8},
+     {"X...............", "........x.......", "....x.......x...", "..x...x...x...x."},
+     {"..o...o...o...o.", "x..x.x..x..x.x.."},
+     "xxxxxxxxxxxxxxxx", EQO_PAD, 0, {0, 2, 1, 3}, 4, 4}};
+#define EQ_NSEED (sizeof EQ_SEEDS / sizeof EQ_SEEDS[0])
+
+/* the prototype's random numbers (mulberry32): 0 .. 2^32 - 1 */
+static uint32_t eq_rand(uint32_t *s)
+{
+    uint32_t t = *s += 0x6D2B79F5u;
+    t = (t ^ (t >> 15)) * (t | 1u);
+    t = (t + ((t ^ (t >> 7)) * (t | 61u))) ^ t;
+    return t ^ (t >> 14);
+}
+static uint32_t eq_tpl(char c, uint32_t *rs)               /* a template's step: its level, 0 a rest */
+{
+    switch (c) {
+    case 'X': return 3u;
+    case 'x': return 2u;
+    case 'g': return 1u;
+    case '?': return eq_rand(rs) < 0x80000000u ? 2u : 0u;  /* (half the time) */
+    case 'o': return eq_rand(rs) < 0x5999999Au ? 1u : 0u;  /* (35%) */
+    }
+    return 0;
+}
+static uint32_t eq_deg(const eq_seed_t *g, uint32_t base, uint32_t d)   /* scale degree d (up) over base */
+{
+    return base + (uint32_t)g->scale[d % g->n] + 12u * (d / g->n);
+}
+/* track t's sequence in slot s from seed g, by its instrument */
+static void eq_seed_seq(uint32_t s, const eq_seed_t *g, uint32_t t, uint32_t *rs)
+{
+    static const int8_t WALK[7] = {-2, -1, -1, 0, 1, 1, 2};
+    eq_step_t *q = eq_steps[s];
+    uint32_t in = eqs.instr[t], kind = EQ_INST[in].kind, len = g->len, base = g->root - 12u, i, k, l;
+    eq_seqh[s].len = (uint8_t)len;
+    eq_seqh[s].sig = g->sig;
+    eq_seqh[s].swing = g->swing;
+    memset(q, 0, sizeof eq_steps[s]);
+    if (!eq_inst_melodic(in)) {
+        const char *const *src = kind == K_DRUM ? g->drum : g->perc;
+        for (l = 0; l < EQ_INST[in].nlane; l++)
+            for (i = 0; src[l] && i < len; i++) {
+                uint32_t lv = eq_tpl(src[l][i], rs);
+                if (lv)
+                    q[i].lane[l] = EQ_HIT(lv, 0u, EQ_RT_DEF);
+            }
+        return;
+    }
+    if (kind == K_MALLET || kind == K_VOICE) {              /* a walk over two octaves of the scale */
+        int32_t d = kind == K_VOICE ? g->n + 2 : g->n;
+        for (i = 0; i < len; i++) {
+            uint32_t lv = eq_tpl(g->mel[i], rs);
+            if (!lv)
+                continue;
+            d = eq_clamp(d + WALK[(uint32_t)(((uint64_t)eq_rand(rs) * 7u) >> 32)], 0, 2 * g->n - 1);
+            q[i].m.note = (uint8_t)eq_deg(g, base, (uint32_t)d);
+            q[i].m.lv = (uint8_t)lv;
+            q[i].m.rt = EQ_RT_DEF;
+        }
+        return;
+    }
+    if (kind == K_ORGAN && g->ostyle == EQO_STAB) {         /* stabs on the rhythm, a third up now and then */
+        for (i = 0; i < len; i++) {
+            uint32_t lv = eq_tpl(g->orhythm[i], rs);
+            if (!lv)
+                continue;
+            q[i].m.note = (uint8_t)eq_deg(g, base, g->prog[i / g->seg % g->np] + (eq_rand(rs) < 0x40000000u ? 2u : 0u));
+            q[i].m.lv = (uint8_t)lv;
+            q[i].m.rt = EQ_RT_DEF;
+        }
+        return;
+    }
+    for (k = 0; k * g->seg < len; k++) {                   /* held notes: one a segment, tied to its last step */
+        uint32_t st = k * g->seg, en = (st + g->seg < len ? st + g->seg : len) - 1u, d = g->prog[k % g->np];
+        q[st].m.note = (uint8_t)eq_deg(g, base, d);
+        q[st].m.lv = 2;
+        q[st].m.rt = EQ_RT_DEF;
+        if (en > st)
+            q[en].m.note = EQ_TIE;
+        if (kind == K_PAD && g->n >= 7u) {                 /* the chord the scale builds on it, with its seventh */
+            uint32_t iv[3], j;
+            for (j = 0; j < 3u; j++) {
+                uint32_t e = d + 2u * (j + 1u);
+                iv[j] = ((uint32_t)g->scale[e % g->n] + (e >= g->n ? 12u : 0u) + 12u - (uint32_t)g->scale[d % g->n]) % 12u;
+            }
+            q[st].m.chord = (uint8_t)(iv[0] == 4u && iv[1] == 7u ? (iv[2] == 11u ? EQC_MAJ7 : EQC_7)
+                                      : iv[0] == 3u && iv[1] == 7u ? EQC_MIN7
+                                      : iv[0] == 3u && iv[1] == 6u ? EQC_M7B5 : EQC_SUS2);
+        }
+    }
+}
+/* a new part from seed g (4 bars, as the prototype's); -1 when there is no room */
+static int eq_part_seed(const eq_seed_t *g, uint32_t *rs)
+{
+    uint8_t tmp[EQ_SEQS];
+    int p = eq_next_part();
+    uint32_t t;
+    if (p < 0 || eq_free_slots() < EQ_TRACKS)
+        return -1;
+    for (t = 0; t < EQ_TRACKS; t++)
+        if (eq_track_seqs(t, tmp) >= EQ_SEQ_PER_TRACK)
+            return -1;
+    for (t = 0; t < EQ_TRACKS; t++) {
+        uint32_t s = (uint32_t)eq_seq_new(t, -1);
+        eq_seed_seq(s, g, t, rs);
+        eqs.pseq[p][t] = (uint8_t)s;
+    }
+    eqs.bars[p] = 4;
+    eqs.used |= (uint8_t)(1u << p);
+    return p;
+}
+/* part p unmade: its sequences freed (a preview's, in no block and sharing none) */
+static void eq_part_drop(uint32_t p)
+{
+    uint32_t t;
+    for (t = 0; t < EQ_TRACKS; t++)
+        eq_seqh[eqs.pseq[p][t]].track = EQ_FREE;
+    eqs.used &= (uint8_t)~(1u << p);
 }
