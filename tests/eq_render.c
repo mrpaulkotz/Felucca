@@ -123,6 +123,27 @@ int main(int argc, char **argv)
     eq_shot("08_song_pend_remove");
     eq_tap(B_OCTUP);
     eq_shot("09_song_removed");
+    {                                                          /* OCT+ held + ④: block 4 (C) moves 2 left */
+        uint32_t i;
+        printf("  move block: before");
+        for (i = 0; i < eqs.nblock; i++) printf(" %c", 'A' + eqs.block[i]);
+        fm1_in.buttons |= 1u << panel.btn[B_OCTUP];
+        host_pressed |= 1u << panel.btn[B_OCTUP];
+        eq_frame_host();
+        eq_turn_host(EN_K4, -2);
+        eq_shot("09b_song_move_block");
+        fm1_in.buttons &= ~(1u << panel.btn[B_OCTUP]);
+        eq_frame_host();
+        printf(", after");
+        for (i = 0; i < eqs.nblock; i++) printf(" %c", 'A' + eqs.block[i]);
+        printf(" (selected %u, scr %u: still the Song screen)\n", eq.cur + 1u, eq.scr);
+        fm1_in.buttons |= 1u << panel.btn[B_OCTUP];             /* and back */
+        host_pressed |= 1u << panel.btn[B_OCTUP];
+        eq_frame_host();
+        eq_turn_host(EN_K4, 2);
+        fm1_in.buttons &= ~(1u << panel.btn[B_OCTUP]);
+        eq_frame_host();
+    }
     eq_tap(B_EDIT);                                            /* EDIT on a block: Change part */
     eq_turn_host(EN_K4, 2);
     eq_shot("10_pick_change");

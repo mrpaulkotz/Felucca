@@ -110,6 +110,8 @@ static struct {
     uint8_t lt;                      /* the track the live keys held play */
     uint32_t lprev;                  /* the live keys held, as sent */
     uint8_t cshown;                  /* the count-in as drawn */
+    uint8_t oct_hold, oct_used;      /* OCT+ down on the Song screen (it acts when let go); ④ turned meanwhile (the
+                                      * block moved: no OCT+ of its own) */
     char msg[24];
 } eq;
 
@@ -268,6 +270,30 @@ static int eq_confirm_pend(void)
     return 1;
 }
 
+/* OCT+ held + ④ on the Song screen: the selected block moves d places, the others close up behind it */
+static void eq_block_move(int32_t d)
+{
+    uint32_t to, i;
+    uint8_t p;
+    if (eq.cur >= eqs.nblock)
+        return;
+    to = (uint32_t)eq_clamp((int32_t)eq.cur + d, 0, (int32_t)eqs.nblock - 1);
+    if (to == eq.cur)
+        return;
+    fm1_irq_off();                                         /* (the player reads the blocks) */
+    p = eqs.block[eq.cur];
+    if (to > eq.cur)
+        for (i = eq.cur; i < to; i++)
+            eqs.block[i] = eqs.block[i + 1u];
+    else
+        for (i = eq.cur; i > to; i--)
+            eqs.block[i] = eqs.block[i - 1u];
+    eqs.block[to] = p;
+    fm1_irq_on();
+    eq.cur = (uint8_t)to;
+    eq.pend = 0;
+}
+
 /* ----------------------------------------------------------------- input --- */
 static void eq_turn_song(uint32_t k, int32_t d)
 {
@@ -280,6 +306,11 @@ static void eq_turn_song(uint32_t k, int32_t d)
         eqs.sig = (uint8_t)(((int32_t)eqs.sig + d % (int32_t)EQ_NSIG + (int32_t)EQ_NSIG) % (int32_t)EQ_NSIG);
         break;
     case 4:                                                /* the block (past the last: Add block) */
+        if (eq.oct_hold) {                                 /* OCT+ held: the block moves */
+            eq.oct_used = 1;
+            eq_block_move(d);
+            break;
+        }
         eq.cur = (uint8_t)eq_clamp((int32_t)eq.cur + d, 0, eqs.nblock);
         eq.pend = 0;
         break;
@@ -987,7 +1018,22 @@ static void eq_input(void)
             turned = 1;
         }
     }
-    if (eq_btn(pressed, B_OCTUP)) { eq_into(); eq.dirty = 1; }
+    /* OCT+: on the Song screen it acts when let go, unless ④ moved the block while it was held (OCT+ + ④) */
+    if (eq_btn(pressed, B_OCTUP)) {
+        if (eq.scr == EQ_SONG) {
+            eq.oct_hold = 1;
+            eq.oct_used = 0;
+        } else {
+            eq_into();
+        }
+        eq.dirty = 1;
+    }
+    if (eq.oct_hold && !eq_down(B_OCTUP)) {
+        eq.oct_hold = 0;
+        if (!eq.oct_used && eq.scr == EQ_SONG)
+            eq_into();
+        eq.dirty = 1;
+    }
     if (eq_btn(pressed, B_OCTDN)) { eq_back(); eq.dirty = 1; }
     if (eq_btn(pressed, B_EDIT)) { eq_edit_btn(); eq.dirty = 1; }
     if (eq_btn(pressed, B_PLAY)) { eq_play_tap(now); eq.dirty = 1; }
@@ -1265,7 +1311,7 @@ static const char *eq_label(char k)                        /* the control's labe
     case '1': return "BPM";
     case '2': return "Time sig";
     case '3': return eq.cur < eqs.nblock ? "Part" : 0;
-    case '4': return "Block";
+    case '4': return eq.oct_hold ? "Move block" : "Block";
     case 'S': return "Jog";
     }
     return 0;
