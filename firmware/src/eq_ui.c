@@ -1089,7 +1089,7 @@ static void eq_init(void)
     eq.dirty = 1;
 }
 
-/* REC armed on the Sequence page: the keys play the track (melodic: their own pitch, F3 .. G5; drums: white keys 1-4
+/* REC armed on the Sequence page: the keys play the track (melodic: their own pitch, F3 .. G5; drums: white keys 1-6
  * its lanes) and, playing, record (eq_play.c). Each frame: the keys pressed and let go since, to the audio */
 static void eq_live_keys(void)
 {
@@ -1105,7 +1105,7 @@ static void eq_live_keys(void)
         if (eq_inst_melodic(in)) {
             note = 53u + b;
         } else {
-            for (k = 0; k < 4u && EQ_WHITE[k] != b; k++)
+            for (k = 0; k < EQ_NLANE && EQ_WHITE[k] != b; k++)
                 ;
             if (k >= EQ_INST[in].nlane) {
                 eq.lprev ^= 1u << b;                       /* (not a lane: nothing to send) */

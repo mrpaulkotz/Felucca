@@ -18,7 +18,8 @@
 #define EQF_AREA (7u * EQF_SECT)
 #define EQF_PAY 256u
 #define EQF_MAGIC 0x31535145u                       /* "EQS1" */
-#define EQF_VER 2u                                  /* (2: Track FX pages, the Mixer EQ) */
+#define EQF_VER 3u                                  /* (2: Track FX pages, the Mixer EQ; 3: 12-byte steps in 32
+                                                     * slots, 6 drum lanes. A version 2 song loads converted) */
 static const uint32_t EQF_BASE[EQF_AREAS] = {0xA0000u, 0xA7000u, 0xAE000u, 0xB5000u, 0xBC000u, 0xC3000u, 0xCA000u,
                                              0xD1000u, 0x97000u};
 typedef struct {
@@ -101,7 +102,8 @@ static int eqf_valid(uint32_t a, eqf_hdr_t *h)
 {
     uint32_t off = 0, c = 0xFFFFFFFFu;
     uint8_t b[256];
-    if (eqf_read(EQF_BASE[a], h, sizeof *h) || h->magic != EQF_MAGIC || h->ver != EQF_VER || h->slot >= EQF_SLOTS ||
+    if (eqf_read(EQF_BASE[a], h, sizeof *h) || h->magic != EQF_MAGIC || (h->ver != EQF_VER && h->ver != 2u) ||
+        h->slot >= EQF_SLOTS ||
         h->len > EQF_AREA - EQF_PAY || h->hcrc != eqf_hcrc(h) || h->size_eqs != sizeof eqs)
         return 0;
     while (off < h->len) {
@@ -215,6 +217,62 @@ static int eq_erase_slot(uint32_t s)
     return rc;
 }
 
+/* a version 2 song's sequences (48 slots of 8-byte steps, 4 lanes) into ours: the first 32 in use kept (a track's
+ * part playing one left out gets another of the track's), the hits' and notes' own bits as they were */
+#define EQF_SEQS2 48u
+static void eqf_get_v2(void)
+{
+    eq_seqh_t h2[EQF_SEQS2];
+    uint8_t map[EQF_SEQS2], b[8];
+    uint32_t k, m = 0, i, p, t;
+    eqf_get(h2, sizeof h2);
+    for (k = 0; k < EQ_SEQS; k++) {
+        eq_seqh[k].track = EQ_FREE;
+        memset(eq_steps[k], 0, sizeof eq_steps[k]);
+    }
+    for (k = 0; k < EQF_SEQS2; k++) {
+        int keep = h2[k].track < EQ_TRACKS && h2[k].len <= EQ_STEPS && m < EQ_SEQS;
+        int mel = h2[k].track < EQ_TRACKS && eq_inst_melodic(eqs.instr[h2[k].track]);
+        map[k] = 0xFFu;
+        if (h2[k].track >= EQ_TRACKS || h2[k].len > EQ_STEPS)
+            continue;
+        if (keep) {
+            map[k] = (uint8_t)m;
+            eq_seqh[m] = h2[k];
+        }
+        for (i = 0; i < h2[k].len; i++) {
+            eqf_get(b, sizeof b);
+            if (!keep)
+                continue;
+            if (mel) {
+                eq_step_t *s = &eq_steps[m][i];
+                s->m.note = b[0];
+                s->m.lv = b[1];
+                s->m.roll = b[2];
+                s->m.rt = b[3];
+                s->m.chord = b[4];
+            } else {
+                uint32_t l;
+                for (l = 0; l < 4u; l++)
+                    eq_steps[m][i].lane[l] = (uint16_t)((b[2u * l] | b[2u * l + 1u] << 8) & 0x1FFu);
+            }
+        }
+        m += (uint32_t)keep;
+    }
+    for (p = 0; p < EQ_PARTS; p++)
+        for (t = 0; t < EQ_TRACKS; t++) {
+            uint32_t o = eqs.pseq[p][t], n = o < EQF_SEQS2 ? map[o] : 0xFFu;
+            for (k = 0; n == 0xFFu && k < EQ_SEQS; k++)
+                if (eq_seqh[k].track == t)
+                    n = k;
+            if (n == 0xFFu) {                       /* (none of the track's left: an empty one) */
+                int s = eq_seq_new(t, -1);
+                n = s >= 0 ? (uint32_t)s : 0u;
+            }
+            eqs.pseq[p][t] = (uint8_t)n;
+        }
+}
+
 /* slot s into the song: 0 loaded, else an error (the song as it was if the slot is empty or does not check out) */
 static int eq_load_song(uint32_t s)
 {
@@ -233,18 +291,24 @@ static int eq_load_song(uint32_t s)
     eqf_get(&eqs, sizeof eqs);
     eqf_get(&bpm, sizeof bpm);
     song.g[G_BPM] = (int16_t)eq_clamp(bpm, 40, 240);
+    for (t = 0; t < EQ_TRACKS; t++)
+        eqs.instr[t] = (uint8_t)(eqs.instr[t] < EQ_NINST ? eqs.instr[t] : 0u);
     fm1_irq_on();
     {
         int16_t env[EQ_TRACKS][4];
         eqf_get(env, sizeof env);
         fm1_irq_off();
-        eqf_get(eq_seqh, sizeof eq_seqh);
-        for (k = 0; k < EQ_SEQS; k++) {
-            if (eq_seqh[k].track != EQ_FREE && (eq_seqh[k].track >= EQ_TRACKS || eq_seqh[k].len > EQ_STEPS))
-                eq_seqh[k].track = EQ_FREE;          /* (never: the CRC checked out) */
-            memset(eq_steps[k], 0, sizeof eq_steps[k]);
-            if (eq_seqh[k].track != EQ_FREE)
-                eqf_get(eq_steps[k], eq_seqh[k].len * sizeof(eq_step_t));
+        if (h.ver == 2u) {
+            eqf_get_v2();
+        } else {
+            eqf_get(eq_seqh, sizeof eq_seqh);
+            for (k = 0; k < EQ_SEQS; k++) {
+                if (eq_seqh[k].track != EQ_FREE && (eq_seqh[k].track >= EQ_TRACKS || eq_seqh[k].len > EQ_STEPS))
+                    eq_seqh[k].track = EQ_FREE;      /* (never: the CRC checked out) */
+                memset(eq_steps[k], 0, sizeof eq_steps[k]);
+                if (eq_seqh[k].track != EQ_FREE)
+                    eqf_get(eq_steps[k], eq_seqh[k].len * sizeof(eq_step_t));
+            }
         }
         eqf_get(&nev, sizeof nev);
         nev = nev > EQX_NEV ? EQX_NEV : nev;
@@ -253,7 +317,6 @@ static int eq_load_song(uint32_t s)
         eqx.ai = 0;
         fm1_irq_on();
         for (t = 0; t < EQ_TRACKS; t++) {
-            eqs.instr[t] = (uint8_t)(eqs.instr[t] < EQ_NINST ? eqs.instr[t] : 0u);
             eq_sound(t);                            /* (the preset, then its envelope as saved) */
             trk[t].p[P_ATK] = env[t][0];
             trk[t].p[P_DEC] = env[t][1];

@@ -110,8 +110,10 @@ static void eqe_note_on(track_t *t, voice_t *v)
     uint32_t in = (uint32_t)t->p[P_E0] % 6u, var = (uint32_t)t->p[P_E1] & 3u, lane = 0, k;
     const eqs_patch_t *P;
     int32_t note16 = v->note * 16;
-    if (in == 0u || in == 3u)                                         /* (the kit's and the percussion's lanes) */
-        lane = (uint32_t)(v->note - 36u) & 3u;
+    if (in == 0u || in == 3u) {                                       /* (the kit's and the percussion's lanes) */
+        lane = (uint32_t)v->note - 36u;
+        lane = lane < 6u ? lane : 0u;
+    }
     V->pat = EQS_OF[in][var][lane];
     V->live = V->pat != 255u;
     if (!V->live)

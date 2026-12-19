@@ -148,11 +148,11 @@ def build():
         rows = []
         for v in range(4):
             lanes = []
-            for lane in range(4):
+            for lane in range(6):
                 p = None
-                if i == 0:
+                if i == 0 and lane < 4:
                     p = felt_kit(v, lane)
-                elif i == 3:
+                elif i == 3 and lane < 4:
                     p = percussion(v, lane)
                 elif lane == 0 and i == 1:
                     p = mallet(v)
@@ -201,7 +201,7 @@ def main():
     out.append("};")
     out.append("/* the patch of each instrument, variation (A) and lane (drums and percussion; 0 the others); 255: not "
                "ours yet */")
-    out.append("static const uint8_t EQS_OF[6][4][4] = {")
+    out.append("static const uint8_t EQS_OF[6][4][6] = {")
     for i, rows in enumerate(idx):
         out.append("    {" + ", ".join("{" + ", ".join(str(x) for x in l) + "}" for l in rows) + "},   /* " + INSTS[i] + " */")
     out.append("};")

@@ -2,7 +2,7 @@
 /* EQUATOR: the song, as the prototype (equator-fm/prototype/index.html) keeps it.
  *   song -> blocks -> parts A..H -> one sequence per track (4 tracks) -> steps (1..64)
  * A part is 1..16 bars of the song's time signature. Every sequence restarts at the start of each block, loops, and
- * is cut off at the block's end. The sequences live in 48 slots shared by the song (any track up to 16). */
+ * is cut off at the block's end. The sequences live in 32 slots shared by the song (any track up to 16). */
 
 /* ---------------------------------------------------------------- strings --- */
 static void eq_dec(char *b, uint32_t v)                    /* v in decimal */
@@ -27,38 +27,44 @@ enum { K_DRUM, K_MALLET, K_ORGAN, K_PERC, K_PAD, K_VOICE };
 typedef struct {
     const char *name;
     uint8_t kind, nlane;
-    const char *lane[4];
+    const char *lane[6];
     const char *var[4];
 } eq_inst_t;
 #define EQ_NINST 6u
 static const eq_inst_t EQ_INST[EQ_NINST] = {   /* any track can play any instrument (P), four variations each (A) */
-    {"Felt kit", K_DRUM, 4, {"Kick", "Snare", "Rim", "Hat"}, {"Thump", "Soft", "Tape", "Dust"}},
+    {"Felt kit", K_DRUM, 6, {"Kick", "Snare", "Rim", "Hat", "Open hat", "Cowbell"}, {"Thump", "Soft", "Tape", "Dust"}},
     {"Mallet", K_MALLET, 1, {"Notes"}, {"Felt", "Wood", "Kalimba", "Bamboo"}},
     {"Organ", K_ORGAN, 1, {"Notes"}, {"Sine", "Combo", "Vibrato", "Soft"}},
-    {"Percussion", K_PERC, 4, {"Conga hi", "Conga lo", "Guiro", "Shaker"}, {"Synthetic", "Wooden", "Dry", "Bright"}},
+    {"Percussion", K_PERC, 6, {"Conga hi", "Conga lo", "Guiro", "Shaker", "Wood block", "Log"},
+     {"Synthetic", "Wooden", "Dry", "Bright"}},
     {"Pad", K_PAD, 1, {"Notes"}, {"Tanpura", "Shruti", "Ney", "Bowed"}},
     {"Voices", K_VOICE, 1, {"Notes"}, {"Cricket", "Whistle", "Cicada", "Coqui"}}};
 static int eq_inst_melodic(uint32_t i) { return EQ_INST[i].kind != K_DRUM && EQ_INST[i].kind != K_PERC; }
 
 /* ------------------------------------------------------------------ steps --- */
-/* A step, 8 bytes. Drum and percussion tracks: a 16-bit hit per lane. Melodic tracks: one note.
+/* A step, 12 bytes. Drum and percussion tracks: a 16-bit hit per lane (6). Melodic tracks: one note, and its chord
+ * (a custom chord's intervals in civ).
  * Levels: 0 none, 1 Ghost, 2 Neutral, 3 Accent. Roll: 0 None .. 8 Strum. Roll time: 0..6 (1/2 .. 4 steps). */
+#define EQ_NLANE 6u                                        /* the most lanes an instrument has */
 #define EQ_LV(h) ((h) & 3u)                                /* a drum lane's hit: bits 0-1 level, */
 #define EQ_ROLL(h) (((h) >> 2) & 15u)                      /* 2-5 roll, */
-#define EQ_RT(h) (((h) >> 6) & 7u)                         /* 6-8 roll time */
+#define EQ_RT(h) (((h) >> 6) & 7u)                         /* 6-8 roll time, */
+#define EQ_PIT(h) ((int32_t)((((uint32_t)(h) >> 9) & 63u) ^ 32u) - 32)   /* 9-14 its pitch: semitones, signed */
+#define EQ_PITB(p) ((uint16_t)(((uint32_t)(p) & 63u) << 9))
+#define EQ_PMAX 24                                         /* (a hit's pitch: -24 .. +24 semitones) */
 #define EQ_HIT(lv, roll, rt) ((uint16_t)((lv) | (roll) << 2 | (rt) << 6))
 #define EQ_RT_DEF 2u                                       /* 1 step */
-#define EQ_KEEP(h) ((h) & 0xFE00u)                         /* bits 9-15: a melodic step kept (eq_set_inst); every
-                                                            * write to a lane keeps them */
+#define EQ_KEEP(h) ((h) & 0x7E00u)                         /* the pitch: a change of level, roll or time keeps it */
 #define EQ_TIE 1u                                          /* a melodic step's note: 0 empty, 1 tie, else the note */
+#define EQ_CIV_OFF (-128)                                  /* a custom chord's note not played */
 typedef union {
-    uint16_t lane[4];
-    struct { uint8_t note, lv, roll, rt, chord, rsv[3]; } m;
+    uint16_t lane[EQ_NLANE];
+    struct { uint8_t note, lv, roll, rt, chord; int8_t civ[4]; uint8_t rsv[3]; } m;
 } eq_step_t;
-_Static_assert(sizeof(eq_step_t) == 8u, "eq_step_t: 8 bytes");
+_Static_assert(sizeof(eq_step_t) == 12u, "eq_step_t: 12 bytes");
 
 #define EQ_TRACKS 4u
-#define EQ_SEQS 48u
+#define EQ_SEQS 32u                                        /* (32 x 64 steps x 12 B: 24 KB, as 48 x 8 B were) */
 #define EQ_SEQ_PER_TRACK 16u
 #define EQ_STEPS 64u
 #define EQ_FREE 0xFFu
@@ -216,19 +222,19 @@ static void eq_song_new(void)                              /* one block of part 
 }
 
 /* track t plays instrument i (its variation back to the first). Between a drum and a melodic instrument the steps
- * convert, and keep what the other kind had, so going back restores it:
- * - melodic to drums: a note becomes a hit on a lane by its pitch (the sequence's pitches, low to high, spread over
- *   the lanes in EQ_LANE_UP's order: kick .. hat). The whole melodic step (note, level, roll, roll time, chord: 21
- *   bits) goes into the lanes' spare bits 9-15.
- * - drums to melodic: a hit with a kept note gets that note back (at the hit's level); a new hit a note by its lane
- *   (EQ_LANE_PITCH); a kept tie stays. The lanes' levels and rolls go into the step's spare bytes (rsv).
- * Edits made in between win: a hit removed loses its note, a note removed loses its hits. */
-static const uint8_t EQ_LANE_UP[EQ_NINST][4] = {    /* the drum lanes, low to high */
-    {0, 1, 2, 3}, {0}, {0}, {1, 0, 2, 3}, {0}, {0}};    /* Kick Snare Rim Hat; Conga lo, hi, Guiro, Shaker */
-static const uint8_t EQ_LANE_PITCH[4] = {48, 55, 60, 67};   /* a lane's note, by its place in EQ_LANE_UP */
+ * convert:
+ * - melodic to drums: a note becomes a hit (its level, roll and time) on a lane by its pitch: the sequence's pitches,
+ *   low to high, spread over the lanes in EQ_LANE_UP's order (kick .. open hat; log .. shaker). Ties and chords go.
+ * - drums to melodic: the lowest lane hit (in EQ_LANE_UP's order) becomes a note: its lane's (EQ_LANE_PITCH) moved
+ *   by the hit's pitch, with its level, roll and time. The other lanes' hits go.
+ * (A step has no room to keep the other kind's data, so going back does not restore it.) */
+static const uint8_t EQ_LANE_UP[EQ_NINST][EQ_NLANE] = {    /* the drum lanes, low to high */
+    {0, 1, 5, 2, 3, 4}, {0}, {0}, {5, 1, 0, 4, 2, 3}, {0}, {0}};   /* Kick Snare Cowbell Rim Hat Open hat;
+                                                                 * Log, Conga lo, hi, Wood block, Guiro, Shaker */
+static const uint8_t EQ_LANE_PITCH[EQ_NLANE] = {48, 52, 55, 60, 64, 67};   /* a lane's note, by its place there */
 static void eq_to_drums(eq_step_t *a, uint32_t d)
 {
-    uint32_t pr[4] = {0}, cnt = 0, nl = EQ_INST[d].nlane, k, l;
+    uint32_t pr[4] = {0}, cnt = 0, nl = EQ_INST[d].nlane, k;
     for (k = 0; k < EQ_STEPS; k++)                        /* the pitches used */
         if (a[k].m.note > EQ_TIE && !((pr[a[k].m.note >> 5] >> (a[k].m.note & 31u)) & 1u)) {
             pr[a[k].m.note >> 5] |= 1u << (a[k].m.note & 31u);
@@ -236,65 +242,35 @@ static void eq_to_drums(eq_step_t *a, uint32_t d)
         }
     for (k = 0; k < EQ_STEPS; k++) {
         eq_step_t *q = &a[k], n;
-        uint32_t note = q->m.note & 127u, r = q->m.rsv[0] | (uint32_t)q->m.rsv[1] << 8 | (uint32_t)q->m.rsv[2] << 16;
-        uint32_t v = note | (q->m.lv & 3u) << 7 | (q->m.roll & 15u) << 9 | (q->m.rt & 7u) << 13 |
-                     (q->m.chord & 31u) << 16;
+        uint32_t note = q->m.note & 127u;
         memset(&n, 0, sizeof n);
-        if (note > EQ_TIE) {
-            if (r) {                                       /* the hits it had */
-                for (l = 0; l < nl; l++)
-                    if ((r >> (6u * l)) & 3u)
-                        n.lane[l] = EQ_HIT((r >> (6u * l)) & 3u, (r >> (6u * l + 2u)) & 15u, EQ_RT_DEF);
-            } else {                                       /* a lane by its pitch */
-                uint32_t rk = 0, b;
-                for (b = 0; b < note; b++)
-                    rk += (pr[b >> 5] >> (b & 31u)) & 1u;
-                b = cnt <= nl ? rk : rk * nl / cnt;
-                n.lane[EQ_LANE_UP[d][b < nl ? b : nl - 1u]] = EQ_HIT(q->m.lv ? q->m.lv & 3u : 2u, q->m.roll & 15u,
-                                                                     q->m.rt & 7u);
-            }
+        if (note > EQ_TIE) {                               /* a lane by its pitch */
+            uint32_t rk = 0, b;
+            for (b = 0; b < note; b++)
+                rk += (pr[b >> 5] >> (b & 31u)) & 1u;
+            b = cnt <= nl ? rk : rk * nl / cnt;
+            n.lane[EQ_LANE_UP[d][b < nl ? b : nl - 1u]] = EQ_HIT(q->m.lv ? q->m.lv & 3u : 2u, q->m.roll & 15u,
+                                                                 q->m.rt & 7u);
         }
-        for (l = 0; l < 4u; l++)
-            n.lane[l] = (uint16_t)(n.lane[l] | ((v >> (7u * l)) & 0x7Fu) << 9);
         *q = n;
     }
 }
 static void eq_to_melodic(eq_step_t *a, uint32_t d)
 {
-    uint32_t nl = EQ_INST[d].nlane, k, l, p;
+    uint32_t nl = EQ_INST[d].nlane, k, p;
     for (k = 0; k < EQ_STEPS; k++) {
         eq_step_t *q = &a[k], n;
-        uint32_t v = 0, r = 0, lv = 0, low = 0xFFu;
-        for (l = 0; l < 4u; l++) {
-            uint32_t h = q->lane[l];
-            v |= ((h >> 9) & 0x7Fu) << (7u * l);
-            if (l < nl && EQ_LV(h)) {
-                r |= (EQ_LV(h) | EQ_ROLL(h) << 2) << (6u * l);
-                lv = EQ_LV(h) > lv ? EQ_LV(h) : lv;
+        memset(&n, 0, sizeof n);
+        for (p = 0; p < nl; p++) {                         /* the lowest lane hit */
+            uint32_t h = q->lane[EQ_LANE_UP[d][p]];
+            if (EQ_LV(h)) {
+                n.m.note = (uint8_t)eq_clamp((int32_t)EQ_LANE_PITCH[p] + EQ_PIT(h), 24, 96);
+                n.m.lv = (uint8_t)EQ_LV(h);
+                n.m.roll = (uint8_t)EQ_ROLL(h);
+                n.m.rt = (uint8_t)EQ_RT(h);
+                break;
             }
         }
-        for (p = 0; p < nl && low == 0xFFu; p++)            /* the lowest lane hit */
-            if (EQ_LV(q->lane[EQ_LANE_UP[d][p]]))
-                low = p;
-        memset(&n, 0, sizeof n);
-        if (r && (v & 127u) > EQ_TIE) {                    /* the note it had, at the hit's level */
-            n.m.note = (uint8_t)(v & 127u);
-            n.m.lv = (uint8_t)lv;
-            n.m.roll = (uint8_t)((v >> 9) & 15u);
-            n.m.rt = (uint8_t)((v >> 13) & 7u);
-            n.m.chord = (uint8_t)((v >> 16) & 31u);
-        } else if (r) {                                    /* a new hit: its lane's note */
-            uint32_t h = q->lane[EQ_LANE_UP[d][low]];
-            n.m.note = EQ_LANE_PITCH[low];
-            n.m.lv = (uint8_t)EQ_LV(h);
-            n.m.roll = (uint8_t)EQ_ROLL(h);
-            n.m.rt = (uint8_t)EQ_RT(h);
-        } else if ((v & 127u) == EQ_TIE) {
-            n.m.note = EQ_TIE;
-        }
-        n.m.rsv[0] = (uint8_t)r;
-        n.m.rsv[1] = (uint8_t)(r >> 8);
-        n.m.rsv[2] = (uint8_t)(r >> 16);
         *q = n;
     }
 }

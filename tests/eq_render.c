@@ -49,6 +49,97 @@ static void eq_rec_hold(void)                              /* REC held 0.8 s, th
     fm1_in.buttons &= ~(1u << panel.btn[B_REC]);
     eq_frame_host();
 }
+/* the song as the build before 12-byte steps saved it (version 2: 48 slots of 8-byte steps, 4 lanes, the slots
+ * given here in reverse), into slot s, on the host's flash */
+static int eq_write_v2(uint32_t s)
+{
+    uint32_t a, k, t, i;
+    int used[EQF_AREAS] = {0}, rc = 0;
+    eqf_hdr_t h;
+    eq_seqh_t h2[EQF_SEQS2];
+    uint8_t pseq[EQ_PARTS][EQ_TRACKS];
+    uint16_t nev = 0;
+    for (k = 0; k < EQF_SLOTS; k++)
+        if (eqf.area[k] >= 0)
+            used[eqf.area[k]] = 1;
+    for (a = 0; a < EQF_AREAS && used[a]; a++)
+        ;
+    eqf.at = EQF_BASE[a];
+    for (k = 0; k < 7u; k++)
+        eqf_erase(eqf.at + k * EQF_SECT);
+    eqf.n = 0;
+    eqf.crc = 0xFFFFFFFFu;
+    memcpy(pseq, eqs.pseq, sizeof pseq);
+    for (k = 0; k < EQF_SEQS2; k++)
+        h2[k].track = EQ_FREE;
+    for (k = 0; k < EQ_SEQS; k++)                       /* our slot k as their slot 47 - k */
+        h2[EQF_SEQS2 - 1u - k] = eq_seqh[k];
+    for (i = 0; i < EQ_PARTS; i++)
+        for (t = 0; t < EQ_TRACKS; t++)
+            eqs.pseq[i][t] = (uint8_t)(EQF_SEQS2 - 1u - pseq[i][t]);
+    rc |= eqf_put(&eqs, sizeof eqs);
+    memcpy(eqs.pseq, pseq, sizeof pseq);
+    rc |= eqf_put(&song.g[G_BPM], 2);
+    for (t = 0; t < EQ_TRACKS; t++) {
+        int16_t env[4] = {trk[t].p[P_ATK], trk[t].p[P_DEC], trk[t].p[P_REL], trk[t].p[P_SUS]};
+        rc |= eqf_put(env, sizeof env);
+    }
+    rc |= eqf_put(h2, sizeof h2);
+    for (k = 0; k < EQF_SEQS2; k++)                     /* (in their slots' order, as that build saved them) */
+        if (h2[k].track != EQ_FREE) {
+            const eq_step_t *q = eq_steps[EQF_SEQS2 - 1u - k];
+            for (i = 0; i < h2[k].len; i++) {
+                uint8_t b[8];
+                memcpy(b, &q[i], 8);                       /* (melodic: note .. chord, then 3 bytes that were kept bits) */
+                if (!eq_inst_melodic(eqs.instr[h2[k].track])) {
+                    uint32_t l;
+                    for (l = 0; l < 4u; l++) {             /* (bits 9-15 were a kept melodic step: noise to drop) */
+                        uint16_t v = (uint16_t)((q[i].lane[l] & 0x1FFu) | 0xA400u);
+                        b[2u * l] = (uint8_t)v;
+                        b[2u * l + 1u] = (uint8_t)(v >> 8);
+                    }
+                } else {
+                    b[5] = 0x5A;
+                }
+                rc |= eqf_put(b, 8);
+            }
+        }
+    rc |= eqf_put(&nev, 2);
+    if (eqf.n % 256u)
+        eqf_prog(eqf.at + EQF_PAY + eqf.n / 256u * 256u, eqf.page, eqf.n % 256u);
+    memset(&h, 0, sizeof h);
+    h.magic = EQF_MAGIC;
+    h.ver = 2;
+    h.slot = (uint16_t)s;
+    h.seq = eqf.top + 1u;
+    h.len = eqf.n;
+    h.crc = ~eqf.crc;
+    h.size_eqs = sizeof eqs;
+    h.hcrc = eqf_hcrc(&h);
+    eqf_prog(eqf.at, &h, sizeof h);
+    eqf_scan();
+    return rc;
+}
+/* the song by what plays (each part's sequences, whatever their slots), the tempo and the envelopes */
+static uint32_t eq_snap_play(void)
+{
+    uint32_t c, p, t;
+    uint8_t keep[EQ_PARTS][EQ_TRACKS];
+    memcpy(keep, eqs.pseq, sizeof keep);
+    memset(eqs.pseq, 0, sizeof eqs.pseq);
+    c = eqf_crc_add(~0u, &eqs, sizeof eqs);
+    memcpy(eqs.pseq, keep, sizeof keep);
+    for (p = 0; p < EQ_PARTS; p++)
+        for (t = 0; t < EQ_TRACKS && ((eqs.used >> p) & 1u); t++) {
+            const eq_seqh_t *h = &eq_seqh[eqs.pseq[p][t]];
+            c = eqf_crc_add(c, h, sizeof *h);
+            c = eqf_crc_add(c, eq_steps[eqs.pseq[p][t]], h->len * sizeof(eq_step_t));
+        }
+    c = eqf_crc_add(c, &song.g[G_BPM], 2);
+    for (t = 0; t < EQ_TRACKS; t++)
+        c = eqf_crc_add(c, &trk[t].p[P_ATK], 2);
+    return c;
+}
 static void eq_hold(uint32_t k, int down)                   /* white key k held or let go, the audio after it */
 {
     if (down) fm1_in.notes |= 1u << EQ_WHITE[k];
@@ -779,7 +870,7 @@ int main(int argc, char **argv)
         #define EQ_SNAP() ({ uint32_t c_ = eqf_crc_add(~0u, &eqs, sizeof eqs), k_; \
             c_ = eqf_crc_add(c_, eq_seqh, sizeof eq_seqh); \
             for (k_ = 0; k_ < EQ_SEQS; k_++) if (eq_seqh[k_].track != EQ_FREE) \
-                c_ = eqf_crc_add(c_, eq_steps[k_], eq_seqh[k_].len * 8u); \
+                c_ = eqf_crc_add(c_, eq_steps[k_], eq_seqh[k_].len * sizeof(eq_step_t)); \
             c_ = eqf_crc_add(c_, &song.g[G_BPM], 2); c_ = eqf_crc_add(c_, eqx_ev, eqx.nev * sizeof eqx_ev[0]); \
             c_ = eqf_crc_add(c_, &trk[2].p[P_ATK], 2); c_ ^ eqx.nev; })
         eqx_ev[0].t = 4; eqx_ev[0].k = 0; eqx_ev[0].i = 7;   /* an FX recording to keep */
@@ -829,15 +920,30 @@ int main(int argc, char **argv)
         eq_shot("54_saved");
         eq_load_song(0);
         eqx.nev = 0;
+        {                                                  /* a version 2 song loads, converted */
+            uint32_t c2, c3, slot;
+            eqf.slot = 0;
+            eq_save_song(0);                               /* (eqs.name as the save makes it) */
+            c2 = eq_snap_play();
+            printf("  save v2: written %d, ", eq_write_v2(6));
+            eq_song_new();
+            printf("load -> %d, ", eq_load_song(6));
+            str_cpy(eqs.name, "Song 1", sizeof eqs.name);
+            c3 = eq_snap_play();
+            for (slot = 0; slot < EQ_SEQS && eq_seqh[slot].track == EQ_FREE; slot++)
+                ;
+            printf("the same song %u (first slot used %u)\n", c2 == c3, slot);
+            eq_load_song(0);
+        }
         #undef EQ_SNAP
     }
 
-    /* melodic <-> drums keeps each kind's steps (eq_set_inst): track 3's sequence, Organ -> Felt kit (edited) -> Organ */
+    /* melodic <-> drums converts the steps (eq_set_inst): track 3's sequence, Organ -> Felt kit -> Organ */
     {
         static eq_step_t keep[EQ_STEPS];
         eq_step_t *q = eq_steps[eqs.pseq[0][2]];
         uint32_t was = eqs.instr[2], wv = eqs.ivar[2], i, l;
-        static const uint8_t SHOW[] = {0, 1, 2, 4, 6, 8, 12};
+        static const uint8_t SHOW[] = {0, 1, 2, 4, 6, 8, 12, 14};
         memcpy(keep, q, sizeof keep);
         memset(q, 0, sizeof keep);
         q[0].m.note = 60; q[0].m.lv = 2; q[0].m.chord = 3; q[0].m.roll = 1; q[0].m.rt = 2;
@@ -845,44 +951,31 @@ int main(int argc, char **argv)
         q[4].m.note = 64; q[4].m.lv = 2; q[4].m.rt = 2;
         q[8].m.note = 67; q[8].m.lv = 3; q[8].m.rt = 2;
         q[12].m.note = 72; q[12].m.lv = 1; q[12].m.roll = 2; q[12].m.rt = 4;
+        q[14].m.note = 40; q[14].m.lv = 2; q[14].m.rt = 2;
         eqs.instr[2] = 2;
         eq_set_inst(2, 0);
         printf("  convert to Felt kit, lanes hit (step:lanes):");
         for (i = 0; i < sizeof SHOW; i++) {
             printf(" %u:", SHOW[i] + 1u);
-            for (l = 0; l < 4u; l++) if (EQ_LV(q[SHOW[i]].lane[l])) printf("%u", l + 1u);
+            for (l = 0; l < EQ_NLANE; l++) if (EQ_LV(q[SHOW[i]].lane[l])) printf("%u", l + 1u);
         }
-        printf("  (want 1:1 5:2 9:3 13:4)\n");
-        q[8].lane[2] = (uint16_t)EQ_KEEP(q[8].lane[2]);                         /* step 9's hit removed */
-        q[6].lane[1] = (uint16_t)(EQ_KEEP(q[6].lane[1]) | EQ_HIT(2u, 0u, EQ_RT_DEF));   /* a snare on step 7 */
+        printf("  (want 1:2 5:6 9:3 13:4 15:1: kick snare cowbell rim hat by pitch)\n");
+        q[6].lane[1] = (uint16_t)(EQ_HIT(2u, 0u, EQ_RT_DEF) | EQ_PITB(-3));   /* a snare 3 semitones down on step 7 */
         eq_set_inst(2, 2);
         printf("  back to Organ (step:note lv roll rt chord):");
         for (i = 0; i < sizeof SHOW; i++)
             printf(" %u:%u/%u/%u/%u/%u", SHOW[i] + 1u, q[SHOW[i]].m.note, q[SHOW[i]].m.lv, q[SHOW[i]].m.roll,
                    q[SHOW[i]].m.rt, q[SHOW[i]].m.chord);
-        printf("\n    (want 1:60/2/1/2/3 2:1 3:1 5:64/2/0/2/0 7:55/2/0/2/0 9:0 13:72/1/2/4/0)\n");
-        {                                                          /* Percussion and back, twice: unchanged */
-            static eq_step_t a1[EQ_STEPS];
-            uint32_t same = 1;
-            memcpy(a1, q, sizeof a1);
-            eq_set_inst(2, 3);
-            eq_set_inst(2, 2);
-            eq_set_inst(2, 3);
-            eq_set_inst(2, 2);
-            for (i = 0; i < EQ_STEPS; i++) same &= memcmp(&a1[i], &q[i], 8u) == 0;
-            printf("  Organ -> Percussion -> Organ, twice: steps the same %u\n", same);
-        }
-        memset(q, 0, sizeof keep);                                 /* a kit pattern -> Mallet -> Felt kit */
+        printf("\n    (want 1:52/2/1/2/0 5:55/2/0/2/0 7:49/2/0/2/0 9:60/3/0/2/0 13:64/1/2/4/0 15:48/2/0/2/0)\n");
+        memset(q, 0, sizeof keep);                                 /* a kit pattern -> Mallet */
         eq_set_inst(2, 0);
         q[0].lane[0] = EQ_HIT(3u, 0u, EQ_RT_DEF);
         q[0].lane[3] = EQ_HIT(1u, 0u, EQ_RT_DEF);
         q[4].lane[1] = EQ_HIT(2u, 3u, 4u);
-        q[6].lane[3] = EQ_HIT(2u, 1u, EQ_RT_DEF);
+        q[6].lane[5] = (uint16_t)(EQ_HIT(2u, 1u, EQ_RT_DEF) | EQ_PITB(5));
         eq_set_inst(2, 1);
-        printf("  kit -> Mallet notes: %u %u %u", q[0].m.note, q[4].m.note, q[6].m.note);
-        eq_set_inst(2, 0);
-        printf(", back: 1:%x/%x 5:%x 7:%x (want 1:83/81 5:%x 7:%x: a roll time back to 1 step)\n", q[0].lane[0] & 0x1FFu, q[0].lane[3] & 0x1FFu,
-               q[4].lane[1] & 0x1FFu, q[6].lane[3] & 0x1FFu, EQ_HIT(2u, 3u, EQ_RT_DEF), EQ_HIT(2u, 1u, EQ_RT_DEF));
+        printf("  kit -> Mallet notes: %u %u %u (want 48 52 60: kick, snare, cowbell +5)\n", q[0].m.note, q[4].m.note,
+               q[6].m.note);
         memcpy(q, keep, sizeof keep);
         eqs.instr[2] = (uint8_t)was;
         eqs.ivar[2] = (uint8_t)wv;
@@ -959,7 +1052,7 @@ int main(int argc, char **argv)
         song.master_q12 = MASTER_FULL;
         for (in = 0; in < 4u; in++)
             for (v = 0; v < 4u; v++)
-                for (lane = 0; lane < (eq_inst_melodic(in) ? 1u : 4u); lane++) {
+                for (lane = 0; lane < (eq_inst_melodic(in) ? 1u : EQ_INST[in].nlane); lane++) {
                     uint32_t i, j, last = 0, xs = 0, note = eq_inst_melodic(in) ? 69u : EQ_LANE_NOTE[in][lane];
                     int32_t pk = 0, prev = 0;
                     FILE *f;

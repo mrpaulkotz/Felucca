@@ -15,8 +15,8 @@ static const eq_snd_t EQ_SND[EQ_NINST][4] = {
     {{ENGI_PHYS, 7}, {ENGI_FM6, 4}, {0, 10}, {0, 11}},                      /* Pad: DRONE STRING, FM6 PAD, ANALOG WIND STRINGS */
     {{11, 3}, {0, 5}, {11, 1}, {6, 3}}};                                    /* Voices: NOISE METAL, SINE KEY, RAIN, TRIO RING BELL */
 /* a drum or percussion instrument's lanes as notes: our engine's lane is the note - 36 (eq_eng.c) */
-static const uint8_t EQ_LANE_NOTE[EQ_NINST][4] = {
-    {36, 37, 38, 39}, {0}, {0}, {36, 37, 38, 39}, {0}, {0}};
+static const uint8_t EQ_LANE_NOTE[EQ_NINST][EQ_NLANE] = {
+    {36, 37, 38, 39, 40, 41}, {0}, {0}, {36, 37, 38, 39, 40, 41}, {0}, {0}};
 /* the performance effects the sequencer plays (eq_pfx.c, included after this) */
 static void eqx_block(void);
 static void eqx_sync(uint32_t at);
