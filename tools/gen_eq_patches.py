@@ -82,7 +82,7 @@ def patch(ops, busf=(), vib_hz=0.0):
 
 # ------------------------------------------------------------------ the instruments --- #
 def felt_kit(v, lane):
-    """muted and thumpy: short pitch drops, everything through a low low-pass (Hat around it)"""
+    """muted and thumpy: short pitch drops, everything through a low low-pass (the hats around it)"""
     tune, dk = [1, .9, 1.04, .86][v], [1, .75, 1.15, .8][v]
     bus = [flt(F_LP, [1500, 900, 2200, 1100][v], .5)]
     if lane == 0:
@@ -95,8 +95,15 @@ def felt_kit(v, lane):
     elif lane == 2:
         o = [op(W_NOISE, 0, G(.001, 1.4, .045), filters=[flt(F_BP, 1250 * tune, 14)]),
              op(W_SIN, 830 * tune, G(.001, .18, .03), glide=(800 * tune, .02))]
-    else:
+    elif lane == 3:
         o = [op(W_NOISE, 0, G(.001, .14, .032 * dk), filters=[flt(F_BP, 7800, 1.2), flt(F_LP, 6500, 0)], bus=False)]
+    elif lane == 4:                                         # Open hat: the hat's noise, a little lower, ringing on
+        o = [op(W_NOISE, 0, G(.002, .13, .34 * dk), filters=[flt(F_BP, 7200, 1.1), flt(F_LP, 6000, 0)], bus=False),
+             op(W_NOISE, 0, G(.001, .06, .02), filters=[flt(F_BP, 4200, 1.5)], bus=False)]
+    else:                                                   # Cowbell: two squares a fifth-ish apart, through the felt
+        o = [op(W_SQR, 562 * tune, G(.001, .2, .2 * dk), filters=[flt(F_BP, 1300, 1.4)]),
+             op(W_SQR, 845 * tune, G(.001, .15, .16 * dk), filters=[flt(F_BP, 1300, 1.4)]),
+             op(W_NOISE, 0, G(.001, .1, .006), filters=[flt(F_BP, 2600, 1.2)])]
     return patch(o, bus)
 
 
@@ -111,8 +118,19 @@ def percussion(v, lane):
     elif lane == 2:                                         # Guiro: eight scrapes
         o = [op(W_NOISE, 0, G(.001, .22 + k * .02, .009, at=k * .017), filters=[flt(F_BP, 2600 * tone + k * 90, 6)])
              for k in range(8)]
-    else:                                                   # Shaker
+    elif lane == 3:                                         # Shaker
         o = [op(W_NOISE, 0, G(.018, .12, .05 * dk), filters=[flt(F_BP, 6200 * tone, 1.1)])]
+    elif lane == 4:                                         # Wood block: a hollow knock, a quick drop into its pitch
+        f = 1180 * tone
+        o = [op(W_SIN, f * 1.06, G(.001, .5, .075 * dk), glide=(f, .006)),
+             op(W_SIN, f * 2.62, G(.001, .12, .03 * dk)),
+             op(W_NOISE, 0, G(.001, .12, .006), filters=[flt(F_BP, 3500, 1.5)])]
+    else:                                                   # Log: a slit drum, low and round, an octave above it
+        f = 196 * tone
+        o = [op(W_SIN, f * 1.04, G(.002, .6, .4 * dk), glide=(f, .03)),
+             op(W_SIN, f * 2.01, G(.002, .16, .17 * dk), glide=(f * 2, .03)),
+             op(W_TRI, f * 3.9, G(.001, .05, .05 * dk)),
+             op(W_NOISE, 0, G(.001, .1, .01), filters=[flt(F_BP, 900, 1.2)])]
     return patch(o)
 
 
@@ -150,9 +168,9 @@ def build():
             lanes = []
             for lane in range(6):
                 p = None
-                if i == 0 and lane < 4:
+                if i == 0:
                     p = felt_kit(v, lane)
-                elif i == 3 and lane < 4:
+                elif i == 3:
                     p = percussion(v, lane)
                 elif lane == 0 and i == 1:
                     p = mallet(v)
