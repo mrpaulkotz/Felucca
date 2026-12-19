@@ -591,12 +591,12 @@ static void eq_turn_mix(uint32_t k, int32_t d)
     eq_mix_apply();
 }
 
-/* the FX screen: (1) the setting of the last effect pressed, while any is held */
+/* the FX screen: (4) the setting of the last effect pressed, while any is held */
 static void eq_turn_fx(uint32_t k, int32_t d)
 {
     uint32_t e = eqx.last;
     int32_t v;
-    if (k != 1u || !eqx.held || e >= PX_N)
+    if (k != 4u || !eqx.held || e >= PX_N)
         return;
     v = eq_clamp(eqx.v[e] + d * EQX_SET[e].st, EQX_SET[e].lo, EQX_SET[e].hi);
     if (v != eqx.v[e]) {
@@ -1224,7 +1224,7 @@ static const char *eq_label(char k)                        /* the control's labe
     case EQ_PART:
         return k == '3' ? "Bars" : k == '4' ? "Track" : 0;
     case EQ_FX:
-        return k == '1' ? "Setting" : 0;
+        return k == '4' ? "Setting" : 0;
     case EQ_CONFIRM:
         return k == 'S' && eq.cmode ? "What" : 0;
     case EQ_SONGS:
@@ -1870,9 +1870,9 @@ static void eq_draw_fx(void)
         } else {
             eq_title(EQX_NAME[b]);
         }
-        eqx_val(v, eqx.last < PX_N ? eqx.last : b);
-        eq_badge(16, 217, "1");
-        eq_lt('1', v, 34, 213, 0);
+        eqx_val(v, eqx.last < PX_N ? eqx.last : b);   /* ④ its setting */
+        eq_lt('4', v, 213, 212, 2);
+        eq_badge(218, 215, "4");
         return;
     }
     eq_title("Performance FX");

@@ -588,8 +588,10 @@ int main(int argc, char **argv)
     eq_tap(B_FX);
     eq_shot("45_fx_list");
     eq_hold(7u, 1);                                            /* DJ filter: LP 40% */
-    eq_turn_host(EN_K1, -18);
+    eq_turn_host(EN_K4, -18);
     eq_shot("46_fx_dj");
+    eq_turn_host(EN_K1, 5);                                    /* (① does nothing here now) */
+    printf("  fx: DJ filter after (4) -18 and (1) +5: %d (want -40)\n", eqx.v[PX_DJF]);
     eq_hold(0u, 1);                                            /* + Tape stop */
     eq_shot("47_fx_two");
     eq_hold(10u, 1);                                           /* + Freeze */
