@@ -474,7 +474,9 @@ static void eq_civ_seed(eq_step_t *s, uint32_t ci, uint32_t p, uint32_t t)
  * Conga lo, Guiro, Shaker, Wood block, Log; 0 none): X Accent, x Neutral, g Ghost, ? maybe (Neutral, half the time),
  * o maybe (Ghost, a third of the time), . rest. Mallet and Voices walk the scale on the mel rhythm; the Organ plays
  * held notes (tied over seg steps) or stabs on its rhythm, on the progression (scale degrees); the Pad holds the
- * progression too, with its chords (diatonic, sevenths) when the scale has 7 notes */
+ * progression too, with its chords (diatonic, sevenths) when the scale has 7 notes.
+ * A seed is a starting point for a vibe, not the genre done right: every take loosens it (eq_loose, eq_take_t), so
+ * no two are the same. */
 enum { EQO_PAD, EQO_STAB };
 typedef struct {
     const char *name;
@@ -559,34 +561,79 @@ static uint32_t eq_tpl(char c, uint32_t *rs)               /* a template's step:
     }
     return 0;
 }
+static uint32_t eq_rn(uint32_t *rs, uint32_t n)           /* 0 .. n-1 */
+{
+    return (uint32_t)(((uint64_t)eq_rand(rs) * n) >> 32);
+}
+static int eq_pc(uint32_t *rs, uint32_t pct)                /* true pct% of the time */
+{
+    return eq_rn(rs, 100u) < pct;
+}
+/* a template step loosened: hits dropped now and then (never step 0's) or a level up or down, the odd rest played */
+static uint32_t eq_loose(char c, uint32_t i, uint32_t *rs)
+{
+    uint32_t lv = eq_tpl(c, rs);
+    if (lv) {
+        if (i && eq_pc(rs, 12u))
+            return 0;
+        if (eq_pc(rs, 20u))
+            lv = eq_clamp((int32_t)lv + (eq_pc(rs, 50u) ? 1 : -1), 1, 3);
+    } else if (eq_pc(rs, 7u))
+        lv = eq_pc(rs, 65u) ? 1u : 2u;
+    return lv;
+}
+/* what one take shares across its tracks: the progression, shuffled a little */
+typedef struct {
+    uint8_t prog[4];
+} eq_take_t;
+static void eq_take(eq_take_t *tk, const eq_seed_t *g, uint32_t *rs)
+{
+    static const uint8_t ALT[5] = {0, 3, 4, 5, 1};          /* degrees a chord may wander to */
+    uint32_t r = eq_pc(rs, 40u) ? eq_rn(rs, g->np) : 0u, i;
+    for (i = 0; i < g->np; i++) {
+        uint32_t d = g->prog[(i + r) % g->np];
+        if (eq_pc(rs, 25u))
+            d = ALT[eq_rn(rs, 5u)] % g->n;
+        tk->prog[i] = (uint8_t)d;
+    }
+}
 static uint32_t eq_deg(const eq_seed_t *g, uint32_t base, uint32_t d)   /* scale degree d (up) over base */
 {
     return base + (uint32_t)g->scale[d % g->n] + 12u * (d / g->n);
 }
 /* track t's sequence in slot s from seed g, by its instrument */
-static void eq_seed_seq(uint32_t s, const eq_seed_t *g, uint32_t t, uint32_t *rs)
+static void eq_seed_seq(uint32_t s, const eq_seed_t *g, const eq_take_t *tk, uint32_t t, uint32_t *rs)
 {
     static const int8_t WALK[7] = {-2, -1, -1, 0, 1, 1, 2};
     eq_step_t *q = eq_steps[s];
     uint32_t in = eqs.instr[t], kind = EQ_INST[in].kind, len = g->len, base = g->root - 12u, i, k, l;
     eq_seqh[s].len = (uint8_t)len;
     eq_seqh[s].sig = g->sig;
-    eq_seqh[s].swing = g->swing;
+    eq_seqh[s].swing = (uint8_t)eq_clamp((int32_t)g->swing + (int32_t)eq_rn(rs, 9u) - 4, 50, 66);
     memset(q, 0, sizeof eq_steps[s]);
     if (!eq_inst_melodic(in)) {
         const char *const *src = kind == K_DRUM ? g->drum : g->perc;
-        for (l = 0; l < EQ_INST[in].nlane; l++)
-            for (i = 0; src[l] && i < len; i++) {
-                uint32_t lv = eq_tpl(src[l][i], rs);
-                if (lv)
-                    q[i].lane[l] = EQ_HIT(lv, 0u, EQ_RT_DEF);
+        for (l = 0; l < EQ_INST[in].nlane; l++) {
+            if (src[l]) {
+                for (i = 0; i < len; i++) {
+                    uint32_t lv = eq_loose(src[l][i], i, rs);
+                    if (lv)
+                        q[i].lane[l] = EQ_HIT(lv, 0u, EQ_RT_DEF);
+                }
+            } else if (eq_pc(rs, 40u)) {                    /* a lane the seed leaves out: sometimes a sparse part */
+                static const uint8_t EVERY[4] = {3, 4, 6, 8};
+                uint32_t e = EVERY[eq_rn(rs, 4u)], o = eq_rn(rs, e);
+                for (i = o; i < len; i += e)
+                    if (eq_pc(rs, 75u))
+                        q[i].lane[l] = EQ_HIT(1u + eq_rn(rs, 2u), 0u, EQ_RT_DEF);
             }
+        }
         return;
     }
     if (kind == K_MALLET || kind == K_VOICE) {              /* a walk over two octaves of the scale */
-        int32_t d = kind == K_VOICE ? g->n + 2 : g->n;
+        int32_t d = (int32_t)g->n + (kind == K_VOICE ? 2 : 0) + (int32_t)eq_rn(rs, 5u) - 2;
         for (i = 0; i < len; i++) {
-            uint32_t lv = eq_tpl(g->mel[i], rs);
+            uint32_t lv = eq_loose(g->mel[i], i, rs);
             if (!lv)
                 continue;
             d = eq_clamp(d + WALK[(uint32_t)(((uint64_t)eq_rand(rs) * 7u) >> 32)], 0, 2 * g->n - 1);
@@ -598,17 +645,17 @@ static void eq_seed_seq(uint32_t s, const eq_seed_t *g, uint32_t t, uint32_t *rs
     }
     if (kind == K_ORGAN && g->ostyle == EQO_STAB) {         /* stabs on the rhythm, a third up now and then */
         for (i = 0; i < len; i++) {
-            uint32_t lv = eq_tpl(g->orhythm[i], rs);
+            uint32_t lv = eq_loose(g->orhythm[i], i, rs);
             if (!lv)
                 continue;
-            q[i].m.note = (uint8_t)eq_deg(g, base, g->prog[i / g->seg % g->np] + (eq_rand(rs) < 0x40000000u ? 2u : 0u));
+            q[i].m.note = (uint8_t)eq_deg(g, base, tk->prog[i / g->seg % g->np] + (eq_rand(rs) < 0x40000000u ? 2u : 0u));
             q[i].m.lv = (uint8_t)lv;
             q[i].m.rt = EQ_RT_DEF;
         }
         return;
     }
     for (k = 0; k * g->seg < len; k++) {                   /* held notes: one a segment, tied to its last step */
-        uint32_t st = k * g->seg, en = (st + g->seg < len ? st + g->seg : len) - 1u, d = g->prog[k % g->np];
+        uint32_t st = k * g->seg, en = (st + g->seg < len ? st + g->seg : len) - 1u, d = tk->prog[k % g->np];
         q[st].m.note = (uint8_t)eq_deg(g, base, d);
         q[st].m.lv = 2;
         q[st].m.rt = EQ_RT_DEF;
@@ -637,9 +684,11 @@ static int eq_part_seed(const eq_seed_t *g, uint32_t *rs)
     for (t = 0; t < EQ_TRACKS; t++)
         if (eq_track_seqs(t, tmp) >= EQ_SEQ_PER_TRACK)
             return -1;
+    eq_take_t tk;
+    eq_take(&tk, g, rs);
     for (t = 0; t < EQ_TRACKS; t++) {
         uint32_t s = (uint32_t)eq_seq_new(t, -1);
-        eq_seed_seq(s, g, t, rs);
+        eq_seed_seq(s, g, &tk, t, rs);
         eqs.pseq[p][t] = (uint8_t)s;
     }
     eqs.bars[p] = 4;

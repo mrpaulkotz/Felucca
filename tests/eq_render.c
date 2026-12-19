@@ -1333,6 +1333,32 @@ int main(int argc, char **argv)
         printf("  seed preview of %s, then OCT-:", EQ_SEEDS[eq.pitem[eq.psel] & 15u].name);
         eq_tap(B_OCTDN);
         printf(" preview %u, free slots %u (was %u), parts used %02x\n", eq.pv, eq_free_slots(), free0, eqs.used);
+        {                                                  /* three takes of Calypso: no two alike */
+            uint32_t rs = 12345u, k, pp[3];
+            for (k = 0; k < 3u; k++) {
+                const eq_step_t *kq, *oq;
+                uint32_t d = 0, l;
+                pp[k] = (uint32_t)eq_part_seed(&EQ_SEEDS[0], &rs);
+                kq = eq_steps[eqs.pseq[pp[k]][0]];
+                oq = eq_steps[eqs.pseq[pp[k]][2]];
+                printf("  take %u of Calypso: kit", k + 1u);
+                for (i = 0; i < 16u; i++) {
+                    printf(" ");
+                    for (l = 0; l < 6u; l++) printf("%c", ".gxX"[EQ_LV(kq[i].lane[l])]);
+                }
+                printf("  organ");
+                for (i = 0; i < 16u; i++)
+                    if (oq[i].m.note > EQ_TIE) printf(" %u", oq[i].m.note);
+                if (k) {
+                    const eq_step_t *a = eq_steps[eqs.pseq[pp[k - 1u]][0]];
+                    for (i = 0; i < 16u; i++)
+                        for (l = 0; l < 6u; l++) d += a[i].lane[l] != kq[i].lane[l];
+                    printf("  (%u kit steps differ from take %u)", d, k);
+                }
+                printf("\n");
+            }
+            for (k = 0; k < 3u; k++) eq_part_drop(pp[k]);
+        }
     }
     return 0;
 }
