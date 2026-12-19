@@ -313,7 +313,8 @@ static void eq_note_name(char *b, uint32_t n)
 
 /* ------------------------------------------------------------------ chords --- */
 /* chords built on a melodic step's note (the Chord page; the step's m.chord). Auto fits the key the part's other
- * tracks are in (eq_keys) */
+ * tracks are in (eq_keys). Custom: the root and up to 4 notes at the step's own intervals (m.civ; EQ_CIV_OFF not
+ * played). New chords go before Custom, which stays last (a song keeps the chord's index) */
 typedef struct { const char *name; uint8_t n; int8_t iv[6]; } eq_chord_t;
 static const eq_chord_t EQ_CHORDS[] = {
     {"Single", 1, {0}}, {"Auto", 1, {0}}, {"Major", 3, {0, 4, 7}}, {"Minor", 3, {0, 3, 7}},
@@ -322,9 +323,16 @@ static const eq_chord_t EQ_CHORDS[] = {
     {"6/9", 5, {0, 4, 7, 9, 14}}, {"add 9", 4, {0, 4, 7, 14}}, {"maj 9", 5, {0, 4, 7, 11, 14}},
     {"min 9", 5, {0, 3, 7, 10, 14}}, {"9", 5, {0, 4, 7, 10, 14}}, {"min 11", 6, {0, 3, 7, 10, 14, 17}},
     {"13", 5, {0, 4, 10, 14, 21}}, {"min maj 7", 4, {0, 3, 7, 11}}, {"m7b5", 4, {0, 3, 6, 10}},
-    {"dim", 3, {0, 3, 6}}, {"dim 7", 4, {0, 3, 6, 9}}, {"aug", 3, {0, 4, 8}}};
+    {"dim", 3, {0, 3, 6}}, {"dim 7", 4, {0, 3, 6, 9}}, {"aug", 3, {0, 4, 8}},
+    {"5", 2, {0, 7}}, {"min add 9", 4, {0, 3, 7, 14}}, {"9sus4", 5, {0, 5, 7, 10, 14}}, {"7b9", 5, {0, 4, 7, 10, 13}},
+    {"7#9", 5, {0, 4, 7, 10, 15}}, {"maj7#11", 5, {0, 4, 7, 11, 18}}, {"min 6/9", 5, {0, 3, 7, 9, 14}},
+    {"maj 13", 5, {0, 4, 11, 14, 21}}, {"Quartal", 4, {0, 5, 10, 15}},
+    {"Custom", 1, {0}}};
 #define EQ_NCHORD (sizeof EQ_CHORDS / sizeof EQ_CHORDS[0])
 enum { EQC_SINGLE, EQC_AUTO, EQC_MAJOR, EQC_MAJ7 = 7, EQC_MIN7, EQC_7, EQC_M7B5 = 20 };
+#define EQC_CUSTOM (EQ_NCHORD - 1u)
+#define EQ_CIV_LO (-12)                                    /* a custom chord's notes: -12 .. +24 from the root */
+#define EQ_CIV_HI 24
 
 /* keys: the root (0 C .. 11 B) + 16 for minor; EQ_NOKEY when the part has no notes to tell */
 #define EQ_NOKEY 0xFFu
@@ -352,6 +360,10 @@ static int eq_key_hist(uint32_t p, int32_t skip, int32_t *h)
             c = &EQ_CHORDS[a[i].m.chord < EQ_NCHORD ? a[i].m.chord : 0u];
             for (k = 0; k < c->n; k++)                     /* (Auto: its root only) */
                 h[(a[i].m.note + (uint32_t)c->iv[k]) % 12u] += w;
+            if (a[i].m.chord == EQC_CUSTOM)                /* (Custom: its notes too) */
+                for (k = 0; k < 4u; k++)
+                    if (a[i].m.civ[k] != EQ_CIV_OFF)
+                        h[(uint32_t)((int32_t)a[i].m.note + a[i].m.civ[k] + 120) % 12u] += w;
             any = 1;
         }
     }
@@ -431,12 +443,27 @@ static uint32_t eq_chord_of(uint32_t ci, uint32_t root, uint32_t p, uint32_t t)
     ci = ci < EQ_NCHORD ? ci : EQC_SINGLE;
     return ci == EQC_AUTO ? eq_fit_chord(root, eq_keys[p][t]) : ci;
 }
-/* its notes (at most 6) */
-static uint32_t eq_chord_notes(uint8_t *out, uint32_t ci, uint32_t root, uint32_t p, uint32_t t)
+/* its notes (at most 6; civ: a custom chord's intervals) */
+static uint32_t eq_chord_notes(uint8_t *out, uint32_t ci, uint32_t root, const int8_t *civ, uint32_t p, uint32_t t)
 {
-    const eq_chord_t *c = &EQ_CHORDS[eq_chord_of(ci, root, p, t)];
-    uint32_t k;
+    uint32_t r = eq_chord_of(ci, root, p, t), k, n = 1;
+    const eq_chord_t *c = &EQ_CHORDS[r];
+    if (r == EQC_CUSTOM) {
+        out[0] = (uint8_t)root;
+        for (k = 0; k < 4u; k++)
+            if (civ[k] != EQ_CIV_OFF)
+                out[n++] = (uint8_t)eq_clamp((int32_t)root + civ[k], 0, 127);
+        return n;
+    }
     for (k = 0; k < c->n; k++)
         out[k] = (uint8_t)(root + (uint32_t)c->iv[k]);
     return c->n;
+}
+/* a custom chord's notes from chord ci on the step (the notes above the root; past the fourth left out) */
+static void eq_civ_seed(eq_step_t *s, uint32_t ci, uint32_t p, uint32_t t)
+{
+    const eq_chord_t *c = &EQ_CHORDS[eq_chord_of(ci, s->m.note, p, t)];
+    uint32_t k;
+    for (k = 0; k < 4u; k++)
+        s->m.civ[k] = (int8_t)(k + 1u < c->n ? c->iv[k + 1u] : EQ_CIV_OFF);
 }

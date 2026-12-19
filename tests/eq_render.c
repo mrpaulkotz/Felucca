@@ -475,6 +475,34 @@ int main(int argc, char **argv)
     eq_shot("34_chord_labels");
     fm1_in.buttons &= ~(1u << panel.btn[B_HOME]);
     for (k = 0; k < 3u; k++) eq_frame_host();
+    {                                                          /* OCT+: the maj 9 as a custom chord, its notes moved */
+        uint8_t n[6];
+        uint32_t nn, j;
+        const eq_step_t *s = &eq_q()[eq.cursor];
+        eq_tap(B_OCTUP);
+        eq_turn_host(EN_K1, -2);                               /* the third down to a second */
+        eq_turn_host(EN_K2, -30);                              /* the fifth: Off */
+        eq_turn_host(EN_K4, 40);                               /* the ninth: up to +24 */
+        eq_shot("34b_chord_custom");
+        fm1_in.buttons |= 1u << panel.btn[B_HOME];
+        for (k = 0; k < 30u; k++) eq_frame_host();
+        eq_shot("34c_chord_custom_labels");
+        fm1_in.buttons &= ~(1u << panel.btn[B_HOME]);
+        for (k = 0; k < 3u; k++) eq_frame_host();
+        nn = eq_chord_notes(n, s->m.chord, s->m.note, s->m.civ, eq.part, eq.row);
+        printf("  custom chord: edit %u chord %u (%s) notes", eq.edit, s->m.chord, EQ_CHORDS[s->m.chord].name);
+        for (j = 0; j < nn; j++) printf(" %u", n[j]);
+        printf(" (F 65: 67 76 89)\n");
+        eq_tap(B_OCTDN);
+        eq_turn_host(EN_K3, -2);                               /* the chords before it, then Custom again: kept */
+        eq_shot("34d_chord_new");
+        printf("  custom chord: back a step %s,", EQ_CHORDS[s->m.chord].name);
+        eq_turn_host(EN_K3, 2);
+        nn = eq_chord_notes(n, s->m.chord, s->m.note, s->m.civ, eq.part, eq.row);
+        printf(" then %s:", EQ_CHORDS[s->m.chord].name);
+        for (j = 0; j < nn; j++) printf(" %u", n[j]);
+        printf(" (edit %u cursor %u)\n", eq.edit, eq.cursor);
+    }
 
     /* the effect pages */
     eq_tap(B_FX);                                              /* FX: Track FX 1, Tremolo; Square, 1/16, on */

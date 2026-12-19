@@ -166,7 +166,7 @@ static void eq_hear(const eq_step_t *s)                    /* the step as it pla
     uint8_t n[6];
     uint32_t nn = 1;
     if (eq_mel())
-        nn = eq_chord_notes(n, s->m.chord, s->m.note, eq.part, eq.row);
+        nn = eq_chord_notes(n, s->m.chord, s->m.note, s->m.civ, eq.part, eq.row);
     else
         n[0] = EQ_LANE_NOTE[eqs.instr[eq.row]][eq.lane];
     eq_audition_roll(eq.row, n, nn, EQ_VEL[eq_fld(s, 0)], eq_fld(s, 1), eq_fld(s, 2),
@@ -498,13 +498,23 @@ static void eq_page_to(uint32_t tp)                        /* ENV, SEQ, FX on th
 {
     eq_page((int32_t)tp - (int32_t)eq.tp);
 }
-/* Chord: ③ chord ④ step (① key and ② note shown). Feel: ① swing ② lane ③ accent / ghost ④ step. Rolls: ① time
- * ② lane ③ roll ④ step */
+/* Chord: ③ chord ④ step (① key and ② note shown); its custom chord (OCT+): ①-④ each note's interval. Feel: ①
+ * swing ② lane ③ accent / ghost ④ step. Rolls: ① time ② lane ③ roll ④ step */
 static void eq_turn_steppg(uint32_t k, int32_t d)
 {
     eq_seqh_t *h = eq_h();
     eq_step_t *s = &eq_q()[eq.cursor];
     int on = eq_on_at(eq_q(), eq.cursor), f;
+    if (eq.tp == TP_CHORD && eq.edit) {                    /* a note of the custom chord: Off, -12 .. +24 */
+        if (k >= 1u && k <= 4u && on) {
+            int8_t *c = &s->m.civ[k - 1u];
+            int32_t v = *c == EQ_CIV_OFF ? EQ_CIV_LO - 1 : *c;
+            v = eq_clamp(v + d, EQ_CIV_LO - 1, EQ_CIV_HI);
+            *c = (int8_t)(v < EQ_CIV_LO ? EQ_CIV_OFF : v);
+            eq_hear(s);
+        }
+        return;
+    }
     if (eq.tp == TP_CHORD && k < 3u)                      /* (① ② only shown) */
         return;
     if (k == 2u) {                                         /* the lane */
@@ -535,8 +545,12 @@ static void eq_turn_steppg(uint32_t k, int32_t d)
             eq_fld_set(s, 0, (uint32_t)eq_clamp((int32_t)eq_fld(s, 0) + d, 1, 3));
         else if (eq.tp == TP_ROLLS)
             eq_fld_set(s, 1, (uint32_t)eq_clamp((int32_t)eq_fld(s, 1) + d, 0, EQ_NROLL - 1));
-        else
-            s->m.chord = (uint8_t)eq_clamp((int32_t)(s->m.chord < EQ_NCHORD ? s->m.chord : 0u) + d, 0, EQ_NCHORD - 1);
+        else {                                             /* (onto Custom never set: the chord it came from) */
+            uint32_t was = s->m.chord < EQ_NCHORD ? s->m.chord : 0u;
+            s->m.chord = (uint8_t)eq_clamp((int32_t)was + d, 0, EQ_NCHORD - 1);
+            if (s->m.chord == EQC_CUSTOM && !(s->m.civ[0] | s->m.civ[1] | s->m.civ[2] | s->m.civ[3]))
+                eq_civ_seed(s, was, eq.part, eq.row);
+        }
         eq_hear(s);
         break;
     }
@@ -923,6 +937,14 @@ static void eq_into(void)                                  /* OCT+ */
                 ;
             eq.cursor = (uint8_t)(i < len ? i : pg);
             eq.edit = 1;
+        } else if (eq.tp == TP_CHORD && !eq.edit && eq_on_at(eq_q(), eq.cursor)) {   /* the step's chord as Custom */
+            eq_step_t *s = &eq_q()[eq.cursor];
+            if (s->m.chord != EQC_CUSTOM) {
+                eq_civ_seed(s, s->m.chord, eq.part, eq.row);
+                s->m.chord = (uint8_t)EQC_CUSTOM;
+            }
+            eq.edit = 1;
+            eq_hear(s);
         }
         break;
     case EQ_CONFIRM: {                                     /* (a deleted part: the Song screen) */
@@ -945,9 +967,10 @@ static void eq_back(void)                                  /* OCT- */
             eq_go(EQ_SONG);
         break;
     case EQ_SEQ:                                           /* a step: back up to its row of 16; else to the Part */
-        if (eq.edit) {
+        if (eq.edit) {                                     /* (the Chord page keeps its step) */
             eq.edit = 0;
-            eq.cursor = (uint8_t)(eq.cursor / 16u * 16u);
+            if (!EQ_STEPPG(eq.tp))
+                eq.cursor = (uint8_t)(eq.cursor / 16u * 16u);
         } else {
             eq_go(EQ_PART);
         }
@@ -979,10 +1002,12 @@ static void eq_key(uint32_t k, uint32_t now)               /* white key k (0..15
         eq_mpick(k, now);
         return;
     }
-    if (eq.scr == EQ_SEQ && EQ_STEPPG(eq.tp)) {           /* Feel, Rolls: a key picks the step */
+    if (eq.scr == EQ_SEQ && EQ_STEPPG(eq.tp)) {           /* Chord, Feel, Rolls: a key picks the step */
         i = eq.cursor / 16u * 16u + k;
-        if (i < eq_h()->len)
+        if (i < eq_h()->len && i != eq.cursor) {
             eq.cursor = (uint8_t)i;
+            eq.edit = 0;                                   /* (out of a custom chord) */
+        }
         return;
     }
     if (eq.scr != EQ_SEQ || eq.tp != TP_SEQ)
@@ -1467,6 +1492,10 @@ static const char *eq_label(char k)                        /* the control's labe
             return EQ_TFL[eqs.tfx[eq.row][eq.tp - TP_FX1] % TFX_N][k - '1'];
         if (k == 'P' && eq.tp >= TP_FX1)
             return "Effect";
+        if (k >= '1' && k <= '4' && eq.tp == TP_CHORD && eq.edit) {
+            static const char *const N[4] = {"Note 2", "Note 3", "Note 4", "Note 5"};
+            return N[k - '1'];
+        }
         if (k >= '1' && k <= '4' && eq.tp != TP_SEQ) {
             static const char *const L[TP_FX1][4] = {
                 {"Attack", "Decay", "Release", "Sustain"}, {0, 0, 0, 0}, {"Key", "Note", "Chord", "Step"},
@@ -1864,6 +1893,38 @@ static void eq_draw_seq(void)
         str_cpy(b, "Step ", sizeof b);
         eq_dec(t, eq.cursor + 1u);
         eq_cat(b, t, sizeof b);
+        if (eq.tp == TP_CHORD && eq.edit && on) {         /* the custom chord: each note's interval, and its name */
+            char v[4][12];
+            uint32_t j;
+            for (j = 0; j < 4u; j++) {
+                int32_t c = s->m.civ[j];
+                if (c == EQ_CIV_OFF) {
+                    str_cpy(v[j], "Off", sizeof v[j]);
+                    continue;
+                }
+                str_cpy(v[j], c < 0 ? "-" : "+", sizeof v[j]);
+                eq_dec(t, (uint32_t)(c < 0 ? -c : c));
+                eq_cat(v[j], t, sizeof v[j]);
+                eq_cat(v[j], " ", sizeof v[j]);
+                eq_cat(v[j], EQ_NN[(uint32_t)((int32_t)s->m.note + c + 120) % 12u], sizeof v[j]);
+            }
+            {                                              /* and in the middle: "Custom chord" and its notes */
+                uint8_t n[6];
+                char ns[40];
+                uint32_t nn = eq_chord_notes(n, s->m.chord, s->m.note, s->m.civ, eq.part, eq.row);
+                ns[0] = 0;
+                for (j = 0; j < nn; j++) {
+                    char nt[8];
+                    eq_note_name(nt, n[j]);
+                    if (j) eq_cat(ns, "  ", sizeof ns);
+                    eq_cat(ns, nt, sizeof ns);
+                }
+                eq_text(120, 128, &AF_EQB, "Custom chord", EQ_INACT, 1);
+                eq_text(120, 156, &AF_EQB, ns, EQ_W, 1);
+            }
+            eq_corners(v[0], v[1], v[2], v[3]);
+            return;
+        }
         if (eq.tp == TP_CHORD) {
             char key[24], nt[8];
             str_cpy(key, "Key ", sizeof key);

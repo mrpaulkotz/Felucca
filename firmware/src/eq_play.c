@@ -239,7 +239,7 @@ static void eq_play_track(uint32_t t, uint32_t p, uint32_t local, uint32_t step)
         if (s->m.note <= EQ_TIE || sk)
             return;                                         /* empty, or a tie: the note before goes on */
         uint8_t ch[6];
-        uint32_t nn = eq_chord_notes(ch, s->m.chord, s->m.note, p, t), k;
+        uint32_t nn = eq_chord_notes(ch, s->m.chord, s->m.note, s->m.civ, p, t), k;
         int32_t tr = eqx_tr();                              /* Transpose */
         for (k = 0; tr && k < nn; k++)
             ch[k] = (uint8_t)eq_clamp(ch[k] + tr, 24, 108);
