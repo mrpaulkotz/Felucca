@@ -229,6 +229,15 @@ int main(int argc, char **argv)
     printf("  playing %u loop %u tick %u notes %u %u %u %u\n", eqp.run, eqp.loop, eqp.tick,
            eqp.nn[0], eqp.nn[1], eqp.nn[2], eqp.nn[3]);
     eq_shot("23_song_loop");
+    {                                                          /* S while playing: the playhead jumps by bars */
+        uint32_t t0 = eqp.tick, t1, t2;
+        eq_turn_host(EN_SELECT, 2);
+        t1 = eqp.tick;
+        eq_turn_host(EN_SELECT, -1);
+        t2 = eqp.tick;
+        printf("  jog while playing: tick %u -> S+2 %u -> S-1 %u (bar %u steps), still playing %u\n", t0, t1, t2,
+               eq_spb(), eqp.run);
+    }
     eq_tap(B_PLAY);                                            /* stop: Play goes on from here */
     eq_frame_host();
     eq_shot("24_song_stopped");

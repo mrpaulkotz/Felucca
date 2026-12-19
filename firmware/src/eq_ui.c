@@ -299,10 +299,17 @@ static void eq_turn_song(uint32_t k, int32_t d)
         else { eq.pend = 0; eqs.block[eq.cur] = o[k2]; }
         break;
     }
-    case 7: {                                              /* S: jog by bars */
+    case 7: {                                              /* S: jog by bars (playing: the playhead moves) */
         uint32_t bar = eq_spb(), total = eq_song_ticks();
         int32_t end = total ? (int32_t)total - 1 : 0;
-        eq.start = (uint32_t)eq_clamp((int32_t)(eq.start / bar * bar) + d * (int32_t)bar, 0, end);
+        if (eqp.run && !eqp.solo) {
+            fm1_irq_off();                                 /* (the player reads and moves the tick) */
+            eq_play_jump((uint32_t)eq_clamp((int32_t)(eqp.tick / bar * bar) + d * (int32_t)bar, 0, end));
+            fm1_irq_on();
+            eq.start = eqp.tick;
+        } else {
+            eq.start = (uint32_t)eq_clamp((int32_t)(eq.start / bar * bar) + d * (int32_t)bar, 0, end);
+        }
         break;
     }
     }

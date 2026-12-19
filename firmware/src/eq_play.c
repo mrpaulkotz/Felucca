@@ -453,6 +453,21 @@ static void eq_play_begin(int solo, uint32_t part, uint32_t from, int loop)
     song.tick = 0;
     song.playing = 1;
 }
+/* the song playing jumps to step `to` (S on the Song screen; IRQ off): the step there plays at once, the rolls still
+ * queued are dropped and the performance recording is as it is there */
+static void eq_play_jump(uint32_t to)
+{
+    uint32_t t;
+    if (!eqp.run || eqp.solo)
+        return;
+    eqp.tick = to;
+    eqp.fired = 0;
+    eqr.skip = 0;
+    eqr.held = 0;
+    for (t = 0; t < EQ_TRACKS; t++)
+        eq_nev[t] = 0;
+    eqx_sync(to);
+}
 static void eq_play_start(int solo, uint32_t part, uint32_t from, int loop)
 {
     fm1_irq_off();
