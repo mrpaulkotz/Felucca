@@ -618,8 +618,8 @@ static void eq_turn(uint32_t k, int32_t d)                 /* k: 1..4 the knobs,
         if (eq.cmode && k == 7u)                           /* S: what to clear */
             eq.csel = (uint8_t)eq_clamp((int32_t)eq.csel + d, 0, CL_N - 1);
         break;
-    case EQ_PICK:
-        if (k == 3)
+    case EQ_PICK:                                          /* ④: the item */
+        if (k == 4)
             eq.psel = (uint8_t)eq_clamp((int32_t)eq.psel + d, 0, (int32_t)eq.pn - 1);
         break;
     case EQ_PART: eq_turn_part(k, d); break;
@@ -1220,7 +1220,7 @@ static const char *eq_label(char k)                        /* the control's labe
 {
     switch (eq.scr) {
     case EQ_PICK:
-        return k == '3' ? "Choose" : 0;
+        return k == '4' ? "Choose" : 0;
     case EQ_PART:
         return k == '3' ? "Bars" : k == '4' ? "Track" : 0;
     case EQ_FX:
@@ -1430,9 +1430,9 @@ static void eq_draw_pick(void)
             eq_frame(6, Y[k] - 7, 223, 33, 3, 2, EQ_W, EQ_BG, EQ_BG);
         eq_text(15, Y[k], &AF_EQB, b, EQ_W, 0);
     }
-    eq_badge(11, 215, "3");
-    eq_item_label(eq.pitem[eq.psel], b);
-    eq_lt('3', b, 32, 212, 0);
+    eq_item_label(eq.pitem[eq.psel], b);                   /* ④ the item */
+    eq_lt('4', b, 213, 212, 2);
+    eq_badge(218, 215, "4");
 }
 
 /* x the times a sequence plays in one block of its part ("x1", "x1.5", "x0.33": cut off when not whole) */

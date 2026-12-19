@@ -103,13 +103,13 @@ int main(int argc, char **argv)
     eq_turn_host(EN_K4, 1);                                    /* another block: Copy Part A, as C */
     eq_tap(B_OCTUP);
     eq_tap(B_OCTUP);
-    eq_turn_host(EN_K3, 2);
+    eq_turn_host(EN_K4, 2);
     eq_tap(B_OCTUP);
     eq_tap(B_OCTDN);
     for (k = 0; k < 5u; k++) {                                 /* five more blocks of part A */
         eq_turn_host(EN_K4, 8);
         eq_tap(B_OCTUP);
-        eq_turn_host(EN_K3, 1);
+        eq_turn_host(EN_K4, 1);
         eq_tap(B_OCTUP);
     }
     eq_turn_host(EN_K4, -4);
@@ -124,7 +124,7 @@ int main(int argc, char **argv)
     eq_tap(B_OCTUP);
     eq_shot("09_song_removed");
     eq_tap(B_EDIT);                                            /* EDIT on a block: Change part */
-    eq_turn_host(EN_K3, 2);
+    eq_turn_host(EN_K4, 2);
     eq_shot("10_pick_change");
     eq_tap(B_OCTDN);
 
