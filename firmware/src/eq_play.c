@@ -51,10 +51,11 @@ static const uint8_t EQ_RT4[EQ_NRT] = {2, 3, 4, 6, 8, 12, 16};
 static const char *const EQ_RTN[EQ_NRT] = {"\xBD step", "\xBE step", "1 step", "1\xBD steps", "2 steps", "3 steps", "4 steps"};
 
 /* the hits still to come (a roll's), per track */
-typedef struct { uint32_t due, len; uint8_t note, vel, rsv[2]; } eq_ev_t;
+typedef struct { uint32_t due, len; uint8_t note, vel; int8_t pit; uint8_t rsv; } eq_ev_t;   /* pit: a drum hit's */
 #define EQ_NEV 48u                                          /* (a Buzz on a six-note chord) */
 static eq_ev_t eq_ev[EQ_TRACKS][EQ_NEV] __attribute__((section(".pool")));
 static uint8_t eq_nev[EQ_TRACKS];
+static int8_t eq_rpit;                                      /* the pitch of the hits eq_roll makes (drums; 0 notes) */
 
 static struct {
     volatile uint8_t run;                                   /* playing (song.playing with it) */
@@ -74,7 +75,8 @@ static struct {
     uint8_t note[EQ_TRACKS][8], nn[EQ_TRACKS];              /* the notes sounding per track, */
     uint32_t off[EQ_TRACKS];                                /* samples until they are let go */
     volatile uint8_t aud_t, aud_vel, aud_roll, aud_rt, aud_nn;   /* audition: track + 1 (0 none), the velocity,
-                                                                   * the roll and roll time, the notes */
+                                                                   * the roll and roll time, the notes, */
+    volatile int8_t aud_pit;                                /* a drum hit's pitch */
     uint8_t aud_notes[6];
 } eqp;
 
@@ -127,22 +129,25 @@ static void eq_on(uint32_t t, uint32_t note, uint32_t vel)
     if (k == eqp.nn[t] && eqp.nn[t] < 8u)
         eqp.note[t][eqp.nn[t]++] = (uint8_t)note;
 }
-/* a hit now that lets go after len samples */
-static void eq_hit(uint32_t t, uint32_t note, uint32_t vel, uint32_t len)
+/* a hit now that lets go after len samples (pit: a drum hit's pitch) */
+static void eq_hit(uint32_t t, uint32_t note, uint32_t vel, uint32_t len, int32_t pit)
 {
+    eqe_pitch = (int8_t)pit;
     eq_on(t, note, vel ? vel : 1u);
+    eqe_pitch = 0;
     eqp.off[t] = len;
 }
 static void eq_at(uint32_t t, uint32_t due, uint32_t note, uint32_t vel, uint32_t len)   /* a hit, now or later */
 {
     if (!due) {
-        eq_hit(t, note, vel, len);
+        eq_hit(t, note, vel, len, eq_rpit);
     } else if (eq_nev[t] < EQ_NEV) {
         eq_ev_t *e = &eq_ev[t][eq_nev[t]++];
         e->due = due;
         e->len = len;
         e->note = (uint8_t)note;
         e->vel = (uint8_t)vel;
+        e->pit = eq_rpit;
     }
 }
 /* a step's notes (a chord's, or one; a lane's hit) with its roll: the first hit now, the rest queued. hold: the
@@ -177,7 +182,7 @@ static void eq_ev_block(uint32_t n)                         /* the queued hits d
         for (k = w = 0; k < eq_nev[t]; k++) {
             eq_ev_t *e = &eq_ev[t][k];
             if (e->due <= n) {
-                eq_hit(t, e->note, e->vel, e->len);
+                eq_hit(t, e->note, e->vel, e->len, e->pit);
             } else {
                 e->due -= n;
                 eq_ev[t][w++] = *e;
@@ -244,9 +249,12 @@ static void eq_play_track(uint32_t t, uint32_t p, uint32_t local, uint32_t step)
         return;
     }
     for (l = 0; l < EQ_INST[in].nlane; l++)
-        if (EQ_LV(s->lane[l]) && !((sk >> l) & 1u) && !(kind == K_DRUM && ((drop == 0 && l) || (drop == 3 && !l))))
+        if (EQ_LV(s->lane[l]) && !((sk >> l) & 1u) && !(kind == K_DRUM && ((drop == 0 && l) || (drop == 3 && !l)))) {
+            eq_rpit = (int8_t)EQ_PIT(s->lane[l]);          /* (its pitch) */
             eq_roll(t, &EQ_LANE_NOTE[in][l], 1u, EQ_VEL[EQ_LV(s->lane[l])], EQ_ROLL(s->lane[l]), EQ_RT(s->lane[l]),
                     step, step / 2u);
+            eq_rpit = 0;
+        }
 }
 
 static void eq_play_end(void)                               /* (IRQ off, or the ISR) */
@@ -306,6 +314,7 @@ static void eq_live_block(void)
         uint32_t e = eqr.tail % EQ_NLIVE, t = eqr.t[e], note = eqr.note[e], lane = eqr.lane[e], at, i;
         int rec = eq_rec_where(t, &at, &i);
         if (eqr.on[e]) {
+            eqe_pitch = 0;
             trk_note_on(&trk[t], note, EQ_VEL[2]);
             if (rec && lane == 0xFFu) {
                 eq_step_t *s = &eq_steps[eqs.pseq[eqp.part][t]][i];
@@ -377,7 +386,9 @@ static void eq_play_block(uint32_t n, uint32_t units, uint32_t ext)
         t = eqp.aud_t - 1u;
         eq_rel(t);
         eq_nev[t] = 0;
+        eq_rpit = eqp.aud_pit;
         eq_roll(t, eqp.aud_notes, eqp.aud_nn, eqp.aud_vel, eqp.aud_roll, eqp.aud_rt, step, step * 2u);
+        eq_rpit = 0;
         eqp.aud_t = 0;
     }
     if (eqp.run) {
@@ -485,7 +496,9 @@ static void eq_play_stop(void)
     eq_play_end();
     fm1_irq_on();
 }
-static void eq_audition_roll(uint32_t t, const uint8_t *notes, uint32_t nn, uint32_t vel, uint32_t roll, uint32_t rt)
+/* a step heard (stopped): its notes, velocity, roll and roll time, a drum hit's pitch */
+static void eq_audition_roll(uint32_t t, const uint8_t *notes, uint32_t nn, uint32_t vel, uint32_t roll, uint32_t rt,
+                             int32_t pit)
 {
     uint32_t k;
     if (eqp.run)
@@ -496,10 +509,11 @@ static void eq_audition_roll(uint32_t t, const uint8_t *notes, uint32_t nn, uint
     eqp.aud_vel = (uint8_t)vel;
     eqp.aud_roll = (uint8_t)roll;
     eqp.aud_rt = (uint8_t)rt;
+    eqp.aud_pit = (int8_t)pit;
     eqp.aud_t = (uint8_t)(t + 1u);
 }
 static void eq_audition(uint32_t t, uint32_t note, uint32_t vel)
 {
     uint8_t n = (uint8_t)note;
-    eq_audition_roll(t, &n, 1u, vel, 0u, EQ_RT_DEF);
+    eq_audition_roll(t, &n, 1u, vel, 0u, EQ_RT_DEF, 0);
 }

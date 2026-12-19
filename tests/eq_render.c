@@ -263,6 +263,18 @@ int main(int argc, char **argv)
     eq_turn_host(EN_K4, 1);                                    /* the second row of 16 */
     eq_white(3);
     eq_shot("15_seq_kit_row2");
+    eq_tap(B_OCTUP);                                           /* OCT+: the row's first hat (step 20), up 5, down 2 */
+    eq_turn_host(EN_K3, 5);
+    eq_shot("15b_seq_kit_pitch");
+    eq_turn_host(EN_K3, -7);
+    printf("  drum pitch: edit %u step %u lane %u pitch %d (-2), lv %u\n", eq.edit, eq.cursor + 1u, eq.lane,
+           (int)EQ_PIT(eq_q()[eq.cursor].lane[eq.lane]), (unsigned)EQ_LV(eq_q()[eq.cursor].lane[eq.lane]));
+    eq_turn_host(EN_K3, 2);
+    eq_turn_host(EN_K2, -3);                                   /* ② the lane: kick */
+    eq_turn_host(EN_K3, 3);                                    /* (no kick on step 20: nothing changes) */
+    printf("  drum pitch: lane %u, kick step 20 %04x, hat %04x\n", eq.lane, eq_q()[19].lane[0], eq_q()[19].lane[3]);
+    eq_turn_host(EN_K2, 3);
+    eq_tap(B_OCTDN);
     eq_tap(B_OCTDN);
     eq_turn_host(EN_K4, 1);                                    /* track 2, Mallet */
     eq_turn_host(EN_K3, -2);                                   /* part A: 2 bars */
@@ -1090,6 +1102,29 @@ int main(int argc, char **argv)
                     if (eq_inst_melodic(in)) printf("  ~%u Hz (A4 440)", xs * 10u / 3u);
                     printf("\n");
                 }
+    }
+    /* a drum hit's pitch: the Log at 0 and +12, its zero crossings over 0.2 s (an octave up: about twice) */
+    {
+        static int32_t out[64];
+        uint32_t i, j, xs[2];
+        int32_t pit, prev = 0;
+        eqs.instr[0] = 3;
+        eqs.ivar[0] = 0;
+        eq_sound(0);
+        for (pit = 0; pit <= 12; pit += 12) {
+            uint8_t n = EQ_LANE_NOTE[3][5];
+            eq_blocks(2000u);
+            eq_audition_roll(0, &n, 1u, EQ_VEL[2], 0u, EQ_RT_DEF, pit);
+            xs[pit / 12] = 0;
+            for (i = 0; i < 8820u / 32u; i++) {
+                mix_block(out, 32u);
+                for (j = 0; j < 32u; j++) {
+                    if (prev < 0 && out[2u * j] >= 0) xs[pit / 12]++;
+                    prev = out[2u * j];
+                }
+            }
+        }
+        printf("  drum pitch: Log crossings %u at 0, %u at +12\n", xs[0], xs[1]);
     }
     /* REC held on the Song screen: Delete song, Clear song, Clear performance FX; Delete part from the Part screen */
     {

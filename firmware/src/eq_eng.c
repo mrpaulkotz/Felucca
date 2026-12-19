@@ -4,7 +4,8 @@
  * an oscillator or noise with a gliding pitch, a gain envelope, up to two filters, into the patch's bus (two filters
  * more) or straight out. Felucca does the rest: voices, the Env page's ADSR on top (as the prototype's), level, pan,
  * the sends. The prototype's velocity curve ((v / 100)^1.5 x 1.25) in place of Felucca's linear one.
- * P_E0 is the instrument, P_E1 the variation (A); a drum or percussion lane is the note - 36 (eq_play.c).
+ * P_E0 is the instrument, P_E1 the variation (A); a drum or percussion lane is the note - 36 (eq_play.c), and its
+ * hit's pitch (semitones) is eqe_pitch at the note-on: it moves the ops' pitches and their own filters.
  * The pitches, envelopes and filters move once a control block (32 samples), the gains glide across it. */
 
 typedef struct { uint8_t k; int16_t n; int32_t v, m; } eqs_seg_t;     /* a segment: kind, blocks, target, Q30 x */
@@ -22,6 +23,7 @@ enum { EW_SIN, EW_TRI, EW_SAW, EW_SQR, EW_NOISE };
 enum { EF_NONE, EF_LP, EF_BP, EF_HP };
 enum { ES_LIN, ES_EXP, ES_HOLD, ES_STAY, ES_END };
 #include "eq_patches.h"
+static int8_t eqe_pitch;                                              /* the next drum hit's pitch (eq_play.c sets it) */
 
 typedef struct {
     uint32_t ph;
@@ -39,16 +41,18 @@ typedef struct {
     int32_t bz[2][2];
     uint32_t lph;                    /* the vibrato's phase */
     int32_t vg;                      /* the velocity's correction, Q12 */
+    int32_t dp;                      /* a drum hit's pitch, 1/16 st */
     uint8_t pat, live;
 } eqv_t;
 typedef struct { eqv_t v[NVOICE]; } eqe_mem_t;
 ENG_MEM_FITS("EQUATOR", sizeof(eqe_mem_t));
 #define EQE(t) (&((eqe_mem_t *)ENG_MEM((uint32_t)((t) - trk)))->v[0])
 
-/* a filter's coefficients for the note (pitch16): its cutoff index (dsp.c SVF_G: 30 Hz .. 16 kHz over 0..127) */
-static void eqe_coef(tsvf_t *c, const eqs_flt_t *f, int32_t note16)
+/* a filter's coefficients for the note (pitch16), moved by dp (1/16 st): its cutoff index (dsp.c SVF_G: 30 Hz .. 16
+ * kHz over 0..127) */
+static void eqe_coef(tsvf_t *c, const eqs_flt_t *f, int32_t note16, int32_t dp)
 {
-    int32_t p = f->abs ? f->p : note16 + f->p;
+    int32_t p = (f->abs ? f->p : note16 + f->p) + dp;
     if (f->cap && p > f->cap)
         p = f->cap;
     tsvf_coef_k(c, (p - 360) * 299 / 16, f->k);
@@ -110,9 +114,11 @@ static void eqe_note_on(track_t *t, voice_t *v)
     uint32_t in = (uint32_t)t->p[P_E0] % 6u, var = (uint32_t)t->p[P_E1] & 3u, lane = 0, k;
     const eqs_patch_t *P;
     int32_t note16 = v->note * 16;
+    V->dp = 0;
     if (in == 0u || in == 3u) {                                       /* (the kit's and the percussion's lanes) */
         lane = (uint32_t)v->note - 36u;
         lane = lane < 6u ? lane : 0u;
+        V->dp = eqe_pitch * 16;
     }
     V->pat = EQS_OF[in][var][lane];
     V->live = V->pat != 255u;
@@ -122,7 +128,7 @@ static void eqe_note_on(track_t *t, voice_t *v)
     V->vg = EQS_VELG[v->vel & 127u];
     V->lph = 0;
     for (k = 0; k < P->nbus; k++) {
-        eqe_coef(&V->bc[k], &P->f[k], note16);
+        eqe_coef(&V->bc[k], &P->f[k], note16, 0);                     /* (the bus: the kit's tone stays) */
         V->bz[k][0] = V->bz[k][1] = 0;
     }
     for (k = 0; k < P->nop; k++) {
@@ -135,7 +141,7 @@ static void eqe_note_on(track_t *t, voice_t *v)
         o->gi = O->gseg;
         o->nz = (int32_t)(v->age * 2654435761u + k * 40503u) | 1;
         for (j = 0; j < O->nf; j++)
-            eqe_coef(&o->c[j], &O->f[j], note16);
+            eqe_coef(&o->c[j], &O->f[j], note16, V->dp);
     }
 }
 
@@ -182,7 +188,7 @@ static void eqe_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const v
         dg = g1 - g0;
         if (O->wave != EW_NOISE) {
             int32_t x = O->fine + (O->vib ? (int32_t)(((int64_t)O->vib * vib) >> 15) : 0);
-            inc = eqe_inc((O->pabs ? 0 : note16) + (o->p >> 8));
+            inc = eqe_inc((O->pabs ? 0 : note16) + (o->p >> 8) + V->dp);
             if (x)
                 inc += (uint32_t)(((int64_t)inc * x) >> 16);
             if (!inc)

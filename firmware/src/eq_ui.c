@@ -169,7 +169,8 @@ static void eq_hear(const eq_step_t *s)                    /* the step as it pla
         nn = eq_chord_notes(n, s->m.chord, s->m.note, eq.part, eq.row);
     else
         n[0] = EQ_LANE_NOTE[eqs.instr[eq.row]][eq.lane];
-    eq_audition_roll(eq.row, n, nn, EQ_VEL[eq_fld(s, 0)], eq_fld(s, 1), eq_fld(s, 2));
+    eq_audition_roll(eq.row, n, nn, EQ_VEL[eq_fld(s, 0)], eq_fld(s, 1), eq_fld(s, 2),
+                     eq_mel() ? 0 : EQ_PIT(s->lane[eq.lane]));
 }
 static int eq_first_on(void)                               /* the first step on from the cursor's row of 16, -1 none */
 {
@@ -570,12 +571,18 @@ static void eq_turn_seq(uint32_t k, int32_t d)
             *v = (int8_t)eq_clamp(*v + d, EQ_TFR[ty][k - 1u].lo, EQ_TFR[ty][k - 1u].hi);
         return;
     }
-    if (eq.edit && eq_mel()) {                             /* ④ the step, ③ its pitch */
-        if (k == 4)
+    if (eq.edit) {                                         /* ④ the step, ③ its pitch (drums: ② the lane) */
+        if (k == 4) {
             eq.cursor = (uint8_t)eq_clamp((int32_t)eq.cursor + d, 0, h->len - 1);
-        else if (k == 3 && q[eq.cursor].m.note > EQ_TIE) {
+        } else if (k == 3 && eq_mel() && q[eq.cursor].m.note > EQ_TIE) {
             q[eq.cursor].m.note = (uint8_t)eq_clamp((int32_t)q[eq.cursor].m.note + d, 24, 96);
             eq_audition(eq.row, q[eq.cursor].m.note, EQ_VEL[2]);
+        } else if (k == 3 && !eq_mel() && EQ_LV(q[eq.cursor].lane[eq.lane])) {   /* a hit: -24 .. +24 semitones */
+            uint16_t *l = &q[eq.cursor].lane[eq.lane];
+            *l = (uint16_t)((*l & 0x1FFu) | EQ_PITB(eq_clamp(EQ_PIT(*l) + d, -EQ_PMAX, EQ_PMAX)));
+            eq_hear(&q[eq.cursor]);
+        } else if (k == 2 && !eq_mel()) {
+            eq.lane = (uint8_t)eq_clamp((int32_t)eq.lane + d, 0, EQ_INST[eqs.instr[eq.row]].nlane - 1);
         }
         return;
     }
@@ -910,9 +917,9 @@ static void eq_into(void)                                  /* OCT+ */
         eq_go(EQ_SEQ);
         break;
     case EQ_SEQ:                                           /* the Sequence page: down from the row of 16 to a step */
-        if (eq.tp == TP_SEQ && !eq.edit && eq_mel()) {
+        if (eq.tp == TP_SEQ && !eq.edit) {
             uint32_t pg = eq.cursor / 16u * 16u, len = eq_h()->len, i;
-            for (i = pg; i < len && eq_q()[i].m.note <= EQ_TIE; i++)   /* on the row's first note */
+            for (i = pg; i < len && !eq_on_at(eq_q(), i); i++)   /* on the row's first note (drums: hit on the lane) */
                 ;
             eq.cursor = (uint8_t)(i < len ? i : pg);
             eq.edit = 1;
@@ -1004,11 +1011,13 @@ static void eq_key(uint32_t k, uint32_t now)               /* white key k (0..15
         }
         if (eq.edit)
             eq.cursor = (uint8_t)i;
-    } else {
+    } else {                                               /* a hit on, at its lane's own pitch; or off */
         uint16_t *l = &q[i].lane[eq.lane];
-        *l = (uint16_t)(EQ_KEEP(*l) | (EQ_LV(*l) ? 0u : EQ_HIT(2u, 0u, EQ_RT_DEF)));
+        *l = EQ_LV(*l) ? 0u : EQ_HIT(2u, 0u, EQ_RT_DEF);
         if (EQ_LV(*l))
             eq_audition(eq.row, EQ_LANE_NOTE[eqs.instr[eq.row]][eq.lane], EQ_VEL[2]);
+        if (eq.edit)
+            eq.cursor = (uint8_t)i;
     }
 }
 
@@ -1466,7 +1475,7 @@ static const char *eq_label(char k)                        /* the control's labe
         }
         switch (k) {
         case '1': return eq.edit ? 0 : "Time sig";
-        case '2': return eq.edit ? 0 : "Length";
+        case '2': return eq.edit ? (eq_mel() ? 0 : "Lane") : "Length";
         case '3': return eq.edit ? "Pitch" : "Lane";
         case '4': return eq.edit ? "Step" : "Step block";
         case 'P': return eq.tp == TP_INST ? "Instrument" : 0;
@@ -1755,7 +1764,7 @@ static void eq_draw_seq(void)
     const eq_inst_t *in = &EQ_INST[eqs.instr[eq.row]];
     uint32_t mel = (uint32_t)eq_mel(), len = h->len, cur_row = eq.cursor / 16u, r, j, i;
     uint8_t held[EQ_STEPS] = {0};
-    int stp = EQ_STEPPG(eq.tp), ed = (eq.edit && mel) || stp;
+    int stp = EQ_STEPPG(eq.tp), ed = eq.edit || stp;
     uint32_t ph = 0xFFu;                                   /* the step playing, in teal */
     if (eqp.run && !eqr.cin) {
         uint32_t local, p = eq_play_where(eqp.tick, &local);
@@ -1830,6 +1839,11 @@ static void eq_draw_seq(void)
             int on = mel ? q[i].m.note > EQ_TIE : EQ_LV(q[i].lane[eq.lane]) != 0;
             int hl = mel && (held[i] || q[i].m.note == EQ_TIE);
             eq_frame(x, y, 12, 16, 2, 1, EQ_EDGE, i == ph ? EQ_TEAL : on ? EQ_W : hl ? EQ_GREY : EQ_BG, EQ_BG);
+            if (!mel && on && !stp && EQ_PIT(q[i].lane[eq.lane])) {   /* a hit's pitch: a bar at the top (up) or
+                                                                     * the bottom (down) */
+                int32_t pu = EQ_PIT(q[i].lane[eq.lane]) > 0;
+                cv_rect(x + 3, pu ? y + 2 : y + 12, 6, 2, EQ_DARK);
+            }
             if (stp && on) {
                 uint32_t lv = eq_fld(&q[i], 0), ro = eq_fld(&q[i], 1);
                 if (eq.tp == TP_FEEL && lv != 2u)          /* Accent: a dot at the top; Ghost: at the bottom */
@@ -1886,6 +1900,19 @@ static void eq_draw_seq(void)
         str_cpy(b, "Step ", sizeof b);
         eq_dec(t, eq.cursor + 1u);
         eq_cat(b, t, sizeof b);
+        if (!mel) {                                        /* a hit: its pitch in semitones from its own */
+            uint32_t h0 = s->lane[eq.lane];
+            int32_t pt = EQ_PIT(h0);
+            if (EQ_LV(h0)) {
+                str_cpy(v4, pt > 0 ? "Pitch +" : pt < 0 ? "Pitch -" : "Pitch ", sizeof v4);
+                eq_dec(t, (uint32_t)(pt < 0 ? -pt : pt));
+                eq_cat(v4, t, sizeof v4);
+            } else {
+                str_cpy(v4, "Empty", sizeof v4);
+            }
+            eq_corners(EQ_INACTIVE, in->lane[eq.lane], v4, b);   /* ② lane ③ pitch ④ step */
+            return;
+        }
         if (s->m.note > EQ_TIE) eq_note_name(v4, s->m.note);
         else str_cpy(v4, s->m.note == EQ_TIE ? "Tie" : "Empty", sizeof v4);
         eq_corners(EQ_INACTIVE, EQ_INACTIVE, v4, b);     /* ③ pitch ④ step */
