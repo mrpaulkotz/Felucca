@@ -14,7 +14,10 @@ static const uint8_t EQ_TRB_N[9] = {4, 2, 1, 2, 1, 1, 1, 1, 1}, EQ_TRB_D[9] = {1
 static const char *const EQ_TSH[4] = {"Sine", "Triangle", "Square", "Ramp"};
 static const uint16_t EQ_EQF[8] = {200, 300, 500, 800, 1200, 2000, 3000, 5000};
 
-typedef struct { int32_t x1, x2, y1, y2; } eq_bq_t;
+/* a biquad's state; e: the remainder its last output's >> 28 dropped, added to the next (error feedback, as fx.c
+ * dc_block). Truncating without it leaves a dead band: a low shelf's poles near DC can hold an offset of a thousand
+ * or more after a sound, which steps when the sound changes (thumps, and tails out of Felucca's DC blocker) */
+typedef struct { int32_t x1, x2, y1, y2, e; } eq_bq_t;
 typedef struct {
     int32_t env;                     /* the level followed (a voice's full scale 32768) */
     int32_t gc;                      /* the gain last block, Q16 */
@@ -46,12 +49,13 @@ static struct {
 
 static void eq_bq(eq_bq_t *s, const int32_t *c, int32_t *b, uint32_t n)   /* a biquad, Q28, direct form I */
 {
-    int32_t x1 = s->x1, x2 = s->x2, y1 = s->y1, y2 = s->y2;
+    int32_t x1 = s->x1, x2 = s->x2, y1 = s->y1, y2 = s->y2, e = s->e;
     uint32_t i;
     for (i = 0; i < n; i++) {
         int32_t x = b[i], y;
-        int64_t a = (int64_t)c[0] * x + (int64_t)c[1] * x1 + (int64_t)c[2] * x2 - (int64_t)c[3] * y1 - (int64_t)c[4] * y2;
+        int64_t a = (int64_t)c[0] * x + (int64_t)c[1] * x1 + (int64_t)c[2] * x2 - (int64_t)c[3] * y1 - (int64_t)c[4] * y2 + e;
         y = (int32_t)(a >> 28);
+        e = (int32_t)(a - ((int64_t)y << 28));
         x2 = x1;
         x1 = x;
         y2 = y1;
@@ -62,6 +66,7 @@ static void eq_bq(eq_bq_t *s, const int32_t *c, int32_t *b, uint32_t n)   /* a b
     s->x2 = x2;
     s->y1 = y1;
     s->y2 = y2;
+    s->e = e;
 }
 
 static int32_t eq_db16(uint32_t x)                  /* 16 x the dB of x over 32768 (x > 0) */

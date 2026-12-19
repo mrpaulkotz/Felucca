@@ -212,8 +212,10 @@ static inline int32_t eqx_sin(uint32_t ph)          /* sine, Q15, between the ta
 }
 static inline int32_t eqx_bq1(eq_bq_t *s, const int32_t *c, int32_t x)   /* eq_bq, a sample */
 {
-    int32_t y = (int32_t)(((int64_t)c[0] * x + (int64_t)c[1] * s->x1 + (int64_t)c[2] * s->x2 - (int64_t)c[3] * s->y1 -
-                           (int64_t)c[4] * s->y2) >> 28);
+    int64_t a = (int64_t)c[0] * x + (int64_t)c[1] * s->x1 + (int64_t)c[2] * s->x2 - (int64_t)c[3] * s->y1 -
+                (int64_t)c[4] * s->y2 + s->e;
+    int32_t y = (int32_t)(a >> 28);
+    s->e = (int32_t)(a - ((int64_t)y << 28));
     s->x2 = s->x1;
     s->x1 = x;
     s->y2 = s->y1;
