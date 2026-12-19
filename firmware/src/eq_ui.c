@@ -1513,6 +1513,13 @@ static void eq_title(const char *s)                        /* the screen's title
 {
     eq_text(10, 31, &AF_EQT, eq.msg_t ? eq.msg : s, eq.msg_t ? EQ_TEAL : EQ_W, 0);
 }
+/* .. in w px at most (a message too wide in the body face) */
+static void eq_title_w(const char *s, int32_t w)
+{
+    const char *v = eq.msg_t ? eq.msg : s;
+    int big = (int32_t)text_w(&AF_EQT, v) <= w;
+    eq_text(10, big ? 31 : 34, big ? &AF_EQT : &AF_EQB, v, eq.msg_t ? EQ_TEAL : EQ_W, 0);
+}
 
 static void eq_mmss(char *b, uint32_t s)
 {
@@ -1757,27 +1764,28 @@ static void eq_draw_seq(void)
     }
 
     eq_bar();
-    str_cpy(b, "Track ", sizeof b);
-    eq_dec(t, eq.row + 1u);
-    eq_cat(b, t, sizeof b);
-    eq_title(b);
-    if (eqp.run && eqr.cin) {                              /* the count-in: the beats to go, top right */
+    if (eqp.run && eqr.cin) {                              /* the count-in: the beats to go, in the title's place */
         uint32_t beat = 16u / EQ_SIG_D[eqs.sig];
         eq_dec(t, (eqr.cin + beat - 1u) / beat);
         str_cpy(b, "Count-in ", sizeof b);
         eq_cat(b, t, sizeof b);
-        eq_text(228, 31, &AF_EQB, b, EQ_REC, 2);
+        eq_text(10, 31, &AF_EQT, b, EQ_REC, 0);
+    } else {
+        str_cpy(b, "Track ", sizeof b);
+        eq_dec(t, eq.row + 1u);
+        eq_cat(b, t, sizeof b);
+        eq_title_w(b, 188 - (int32_t)text_w(&AF_EQB, EQ_TPN[eq.tp]));
     }
-    eq_badge(15, 62, "S");
-    eq_lt('S', EQ_TPN[eq.tp], 35, 60, 0);
+    eq_lt('S', EQ_TPN[eq.tp], 208, 33, 2);                /* S the page, top right */
+    eq_badge(212, 36, "S");
 
     if (eq.tp >= TP_FX1) {                                 /* an FX page: P its effect; its settings */
         uint32_t sl = eq.tp - TP_FX1, ty = eqs.tfx[eq.row][sl] % TFX_N;
         const int8_t *p = eqs.tfp[eq.row][sl][ty];
         const char *on = p[EQ_TFX_ON] ? "On" : "Off";
         char e[3][24];
-        eq_badge(15, 102, "P");
-        eq_lt('P', EQ_TFXN[ty], 35, 100, 0);
+        eq_badge(15, 66, "P");
+        eq_lt('P', EQ_TFXN[ty], 35, 64, 0);
         eq_pct(e[2], "Amount ", p[2], ty == TFX_DRIVE ? "" : "%");
         switch (ty) {
         case TFX_TREM: eq_corners(EQ_TSH[p[0] & 3], EQ_TRS[(uint32_t)p[1] % 9u], e[2], on); break;
@@ -1792,10 +1800,10 @@ static void eq_draw_seq(void)
                                                             * ④ sustain */
         char e[4][16];
         const int16_t *p = trk[eq.row].p;
-        eq_badge(15, 102, "P");
-        eq_lt('P', in->name, 35, 100, 0);
-        eq_lt('A', in->var[eqs.ivar[eq.row]], 202, 100, 2);
-        eq_badge(208, 102, "A");
+        eq_badge(15, 66, "P");
+        eq_lt('P', in->name, 35, 64, 0);
+        eq_lt('A', in->var[eqs.ivar[eq.row]], 202, 64, 2);
+        eq_badge(208, 66, "A");
         eq_env_ms(e[0], (uint32_t)p[P_ATK]);
         eq_env_ms(e[1], (uint32_t)p[P_DEC]);
         eq_env_ms(e[2], (uint32_t)p[P_REL]);
@@ -1814,7 +1822,7 @@ static void eq_draw_seq(void)
             }
     /* all 64 steps on screen: 4 rows of 16, 16 px tall on a 22 px pitch. ④ picks the row the white keys play */
     for (r = 0; r < 4u && r * 16u < len; r++) {
-        int32_t y = 88 + 22 * (int32_t)r;
+        int32_t y = 66 + 22 * (int32_t)r;
         if (r == cur_row && !ed)
             eq_frame(6, y - 3, 222, 22, 3, 2, EQ_W, EQ_BG, EQ_BG);
         for (j = 0; j < 16u && (i = r * 16u + j) < len; j++) {
