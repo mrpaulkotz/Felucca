@@ -959,5 +959,33 @@ int main(int argc, char **argv)
                     printf("\n");
                 }
     }
+    {   /* Feel: the kick and the organ at Ghost, Neutral and Accent (the peaks) */
+        static int32_t out[64];
+        uint32_t in, lv, i;
+        eqs.mix[0][MX_LVL] = -12;                          /* (under the master's limiter) */
+        eq_mix_apply();
+        for (in = 0; in < 3u; in += 2u) {
+            int32_t p2 = 1;
+            printf("  feel %-8s", EQ_INST[in].name);
+            eqs.instr[0] = (uint8_t)in;
+            eqs.ivar[0] = 0;
+            eq_sound(0);
+            eq_audition(0, 60u, EQ_VEL[1]);                /* (a first note after the engine switch: let it pass) */
+            eq_blocks(3000u);
+            for (lv = 1; lv < 4u; lv++) {
+                int32_t pk = 0;
+                eq_blocks(3000u);
+                eq_audition(0, in ? 60u : EQ_LANE_NOTE[0][0], EQ_VEL[lv]);
+                for (i = 0; i < 300u; i++) {
+                    uint32_t j;
+                    mix_block(out, 32u);
+                    for (j = 0; j < 64u; j++) pk = abs(out[j]) > pk ? abs(out[j]) : pk;
+                }
+                if (lv == 1u) p2 = pk;
+                printf("  %s %6d (%+5.1f dB over Ghost)", EQ_LVN[lv], pk, 20 * log10((double)pk / p2));
+            }
+            printf("\n");
+        }
+    }
     return 0;
 }

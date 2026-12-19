@@ -25,7 +25,9 @@ static uint32_t eqx_at(uint32_t tick);
 static uint32_t eqx_half(void);
 static int32_t eqx_drop(void);
 static int32_t eqx_tr(void);
-static const uint8_t EQ_VEL[4] = {0, 50, 85, 120};          /* none, Ghost, Neutral, Accent */
+/* none, Ghost, Neutral, Accent. On our instruments (eq_eng.c's curve) Ghost is about 12 dB under Neutral and Accent
+ * 6 dB over it (they were 50, 85, 120: -7 and +4.5 dB) */
+static const uint8_t EQ_VEL[4] = {0, 30, 78, 127};
 #define EQ_DIV16 2u                                         /* div_samples(2): a 1/16 step */
 
 /* rolls (the prototype's ROLLS): hits at a time into the roll (1/256 of its length; abs: ms, for Flam, Drag and
