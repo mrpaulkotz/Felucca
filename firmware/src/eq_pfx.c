@@ -18,9 +18,10 @@ enum { PX_TAPE, PX_REP, PX_ECHO, PX_WASH, PX_WOB, PX_RADIO, PX_DROP, PX_DJF, PX_
 static const char *const EQX_NAME[PX_N] = {"Tape stop", "Beat repeat", "Echo throw", "Wash", "Wobble", "Radio",
                                            "Drop", "DJ filter", "Tremolo", "Half time", "Freeze", "Transpose"};
 /* each setting's first value, range and step a click of (1) */
+/* (Drop: its four kinds, a click each) */
 static const struct { int8_t v, lo, hi, st; } EQX_SET[PX_N] = {
     {50, 0, 100, 2}, {50, 0, 100, 2}, {60, 0, 100, 2}, {70, 0, 100, 2}, {50, 0, 100, 2}, {50, 0, 100, 2},
-    {30, 0, 100, 2}, {50, -100, 100, 5}, {50, 0, 100, 2}, {0, 0, 100, 2}, {6, 0, 47, 2}, {5, -12, 12, 1}};
+    {1, 0, 3, 1}, {50, -100, 100, 5}, {50, 0, 100, 2}, {0, 0, 100, 2}, {6, 0, 47, 2}, {5, -12, 12, 1}};
 static const char *const EQX_REP[4] = {"1/2", "1/4", "1/8", "1/16"};
 static const char *const EQX_DROP[4] = {"Kick only", "Perc only", "Melodic only", "No kick or bass"};
 static const char *const EQX_TRN[6] = {"1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32"};
@@ -58,7 +59,9 @@ static uint32_t eqx_half(void)
 {
     return eqx_on(PX_HALF) ? (eqx.v[PX_HALF] < 34 ? 2u : eqx.v[PX_HALF] < 67 ? 3u : 4u) : 1u;
 }
-static int32_t eqx_drop(void) { return eqx_on(PX_DROP) ? (int32_t)eqx_q4(PX_DROP) : -1; }
+/* Drop's kind 0..3 (a recording made before Drop took a click a kind holds 0..100: a quarter each) */
+static uint32_t eqx_dropk(void) { int32_t v = eqx.v[PX_DROP]; return v > 3 ? eqx_q4(PX_DROP) : (uint32_t)(v < 0 ? 0 : v); }
+static int32_t eqx_drop(void) { return eqx_on(PX_DROP) ? (int32_t)eqx_dropk() : -1; }
 static int32_t eqx_tr(void) { return eqx_on(PX_TR) ? eqx.v[PX_TR] : 0; }
 /* the step to play at song step `tick` (Beat repeat: the last 1/2 .. 1/16 bar again; L a power of two, so the
  * unsigned difference is right before the anchor too) */
@@ -89,7 +92,7 @@ static void eqx_val(char *b, uint32_t e)
     case PX_WASH: str_cpy(b, "Size ", 24); break;
     case PX_WOB: str_cpy(b, "Depth ", 24); break;
     case PX_RADIO: str_cpy(b, v < 34 ? "Muffled" : v < 67 ? "Mid" : "Tinny", 24); return;
-    case PX_DROP: str_cpy(b, EQX_DROP[eqx_q4(e)], 24); return;
+    case PX_DROP: str_cpy(b, EQX_DROP[eqx_dropk()], 24); return;
     case PX_DJF:
         if (!v) {
             str_cpy(b, "Off", 24);

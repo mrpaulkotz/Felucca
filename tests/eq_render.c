@@ -604,6 +604,21 @@ int main(int argc, char **argv)
     eq_hold(7u, 0);
     eq_hold(0u, 0);
     eq_hold(10u, 0);
+    {                                                          /* Drop: a click a kind */
+        char v[24];
+        eq_hold(6u, 1);
+        printf("  fx: Drop");
+        for (k = 0; k < 4u; k++) {
+            eqx_val(v, PX_DROP);
+            printf(" %s,", v);
+            eq_turn_host(EN_K4, k < 3u ? 1 : -3);
+        }
+        eqx_val(v, PX_DROP);
+        printf(" then -3: %s\n", v);
+        eq_shot("49b_fx_drop");
+        eq_hold(6u, 0);
+        eqx.v[PX_DROP] = EQX_SET[PX_DROP].v;
+    }
     eq_tap(B_REC);                                             /* REC armed (stopped: the pale dot) */
     eq_shot("50_fx_rec_armed");
     fm1_in.buttons |= 1u << panel.btn[B_REC];                  /* REC held: the question */
