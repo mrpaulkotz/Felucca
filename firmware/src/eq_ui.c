@@ -410,8 +410,8 @@ static void eq_page_to(uint32_t tp)                        /* ENV, SEQ, FX on th
 {
     eq_page((int32_t)tp - (int32_t)eq.tp);
 }
-/* Chord: ③ chord ④ step (① key and ② note shown). Feel: ① swing ② lane ③ accent / ghost ④ step. Rolls: ① lane
- * ② time ③ roll ④ step */
+/* Chord: ③ chord ④ step (① key and ② note shown). Feel: ① swing ② lane ③ accent / ghost ④ step. Rolls: ① time
+ * ② lane ③ roll ④ step */
 static void eq_turn_steppg(uint32_t k, int32_t d)
 {
     eq_seqh_t *h = eq_h();
@@ -419,7 +419,7 @@ static void eq_turn_steppg(uint32_t k, int32_t d)
     int on = eq_on_at(eq_q(), eq.cursor), f;
     if (eq.tp == TP_CHORD && k < 3u)                      /* (① ② only shown) */
         return;
-    if (k == (eq.tp == TP_FEEL ? 2u : 1u)) {               /* the lane */
+    if (k == 2u) {                                         /* the lane */
         if (eq_mel())
             return;
         eq.lane = (uint8_t)eq_clamp((int32_t)eq.lane + d, 0, EQ_INST[eqs.instr[eq.row]].nlane - 1);
@@ -429,11 +429,10 @@ static void eq_turn_steppg(uint32_t k, int32_t d)
         return;
     }
     switch (k) {
-    case 1:                                                /* Feel: swing */
-        h->swing = (uint8_t)eq_clamp((int32_t)(h->swing > 50u ? h->swing : 50u) + d, 50, 75);
-        break;
-    case 2:                                                /* Rolls: the roll's time */
-        if (on && eq_fld(s, 1)) {
+    case 1:
+        if (eq.tp == TP_FEEL) {                            /* Feel: swing */
+            h->swing = (uint8_t)eq_clamp((int32_t)(h->swing > 50u ? h->swing : 50u) + d, 50, 75);
+        } else if (on && eq_fld(s, 1)) {                   /* Rolls: the roll's time */
             eq_fld_set(s, 2, (uint32_t)eq_clamp((int32_t)eq_fld(s, 2) + d, 0, EQ_NRT - 1));
             eq_hear(s);
         }
@@ -1248,7 +1247,7 @@ static const char *eq_label(char k)                        /* the control's labe
         if (k >= '1' && k <= '4' && eq.tp != TP_SEQ) {
             static const char *const L[TP_FX1][4] = {
                 {"Attack", "Decay", "Release", "Sustain"}, {0, 0, 0, 0}, {"Key", "Note", "Chord", "Step"},
-                {"Swing", "Lane", "Accent", "Step"}, {"Lane", "Time", "Roll", "Step"}};
+                {"Swing", "Lane", "Accent", "Step"}, {"Time", "Lane", "Roll", "Step"}};
             return L[eq.tp][k - '1'];
         }
         switch (k) {
@@ -1653,10 +1652,10 @@ static void eq_draw_seq(void)
             eq_cat(sw, "%", sizeof sw);
             str_cpy(v4, tie ? "Tie" : on ? EQ_LVN[eq_fld(s, 0)] : "Empty", sizeof v4);
             eq_corners(sw, lane, v4, b);
-        } else {                                           /* ① lane ② time ③ roll ④ step */
+        } else {                                           /* ① time ② lane ③ roll ④ step */
             v2 = on && eq_fld(s, 1) ? EQ_RTN[eq_fld(s, 2) < EQ_NRT ? eq_fld(s, 2) : 2u] : EQ_INACTIVE;
             str_cpy(v4, tie ? "Tie" : on ? EQ_ROLLN[eq_fld(s, 1) < EQ_NROLL ? eq_fld(s, 1) : 0u] : "Empty", sizeof v4);
-            eq_corners(lane, v2, v4, b);
+            eq_corners(v2, lane, v4, b);
         }
         return;
     }

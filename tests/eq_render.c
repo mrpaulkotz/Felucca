@@ -269,9 +269,9 @@ int main(int argc, char **argv)
     eq_turn_host(EN_K3, 3);                                    /* step 5: Flam */
     eq_white(8);                                               /* step 9: Ratchet over 2 steps */
     eq_turn_host(EN_K3, 1);
-    eq_turn_host(EN_K2, 2);
+    eq_turn_host(EN_K1, 2);
     eq_shot("27_rolls");
-    eq_turn_host(EN_K1, 3);                                    /* the hat lane: one of each */
+    eq_turn_host(EN_K2, 3);                                    /* the hat lane: one of each */
     for (k = 1; k < 8u; k++) {
         eq_white(2u * k);
         eq_turn_host(EN_K3, (int32_t)k + 1);
