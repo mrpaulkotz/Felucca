@@ -492,15 +492,15 @@ static void eq_turn_seq(uint32_t k, int32_t d)
         }
         return;
     }
-    switch (k) {                                           /* ① time sig ② lane ③ length ④ the row of 16 */
-    case 2:
+    switch (k) {                                           /* ① time sig ② length ③ lane ④ the row of 16 */
+    case 3:
         if (!eq_mel())
             eq.lane = (uint8_t)eq_clamp((int32_t)eq.lane + d, 0, EQ_INST[eqs.instr[eq.row]].nlane - 1);
         break;
     case 1:
         h->sig = (uint8_t)(((int32_t)h->sig + d % (int32_t)EQ_NSIG + (int32_t)EQ_NSIG) % (int32_t)EQ_NSIG);
         break;
-    case 3:
+    case 2:
         h->len = (uint8_t)eq_clamp((int32_t)h->len + d, 1, EQ_STEPS);
         if (eq.cursor >= h->len)
             eq.cursor = (uint8_t)(h->len - 1u);
@@ -1252,8 +1252,8 @@ static const char *eq_label(char k)                        /* the control's labe
         }
         switch (k) {
         case '1': return eq.edit ? 0 : "Time sig";
-        case '2': return eq.edit ? 0 : "Lane";
-        case '3': return eq.edit ? "Pitch" : "Length";
+        case '2': return eq.edit ? 0 : "Length";
+        case '3': return eq.edit ? "Pitch" : "Lane";
         case '4': return eq.edit ? "Step" : "Step block";
         case 'P': return eq.tp == TP_INST ? "Instrument" : 0;
         case 'A': return eq.tp == TP_INST ? "Variation" : 0;
@@ -1680,7 +1680,7 @@ static void eq_draw_seq(void)
         eq_dec(t, z);
         eq_cat(v4, t, sizeof v4);
     }
-    eq_corners(EQ_SIGS[h->sig], mel ? 0 : in->lane[eq.lane], b, v4);   /* ① time sig ② lane ③ length ④ row */
+    eq_corners(EQ_SIGS[h->sig], b, mel ? 0 : in->lane[eq.lane], v4);   /* ① time sig ② length ③ lane ④ row */
 }
 
 /* the Mixer (the prototype's): a strip per channel (tracks 1-4, M), the selected ones framed */

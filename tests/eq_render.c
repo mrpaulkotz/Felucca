@@ -136,8 +136,8 @@ int main(int argc, char **argv)
     eq_shot("13b_track_inst_first");
     eq_tap(B_SEQ);                                             /* SEQ: the Sequence page */
     for (k = 0; k < 16u; k += 4u) eq_white(k);                 /* kick on the beats */
-    eq_turn_host(EN_K3, 16);                                   /* 32 steps */
-    eq_turn_host(EN_K2, 3);                                    /* the hat lane */
+    eq_turn_host(EN_K2, 16);                                   /* 32 steps */
+    eq_turn_host(EN_K3, 3);                                    /* the hat lane */
     for (k = 0; k < 16u; k += 2u) eq_white(k);
     eq_shot("14_seq_kit");
     eq_turn_host(EN_K4, 1);                                    /* the second row of 16 */
@@ -153,7 +153,7 @@ int main(int argc, char **argv)
     host_notes |= 1u << EQ_WHITE[9]; host_ticks += 400000u; eq_frame_host();   /* a note, then a tie: double tap */
     host_notes |= 1u << EQ_WHITE[11]; host_ticks += 400000u; eq_frame_host();
     host_notes |= 1u << EQ_WHITE[11]; host_ticks += 100000u; eq_frame_host();
-    eq_turn_host(EN_K3, -4);                                   /* 12 steps */
+    eq_turn_host(EN_K2, -4);                                   /* 12 steps */
     eq_shot("17_seq_mallet");
     eq_tap(B_OCTUP);                                           /* OCT+: down into the step, step 1, up a fifth */
     eq_turn_host(EN_K3, 7);
