@@ -1090,7 +1090,7 @@ int main(int argc, char **argv)
         eqs.eq[0][EQB_FREQ] = 4;
         eqs.muted = 0;
         song.master_q12 = MASTER_FULL;
-        for (in = 0; in < 4u; in++)
+        for (in = 0; in < EQ_NINST; in++)
             for (v = 0; v < 4u; v++)
                 for (lane = 0; lane < (eq_inst_melodic(in) ? 1u : EQ_INST[in].nlane); lane++) {
                     uint32_t i, j, last = 0, xs = 0, note = eq_inst_melodic(in) ? 69u : EQ_LANE_NOTE[in][lane];
@@ -1130,6 +1130,36 @@ int main(int argc, char **argv)
                     if (eq_inst_melodic(in)) printf("  ~%u Hz (A4 440)", xs * 10u / 3u);
                     printf("\n");
                 }
+    }
+    /* the Pad held 3 s on A3: per 50 ms its level (rms) and zero crossings a second (as the prototype's, rendered
+     * offline in Chromium, to compare: the slow movements, the jawari sweep, the beating) */
+    {
+        static int32_t out[64];
+        uint32_t v, w, i, j;
+        eqs.instr[0] = 4;
+        for (v = 0; v < 4u; v++) {
+            int32_t prev = 0;
+            eqs.ivar[0] = (uint8_t)v;
+            eq_sound(0);
+            eq_blocks(3000u);
+            trk_note_on(&trk[0], 57, 78);
+            printf("  held Pad %-8s", EQ_INST[4].var[v]);
+            for (w = 0; w < 60u; w++) {
+                int64_t r = 0;
+                uint32_t z = 0;
+                for (i = 0; i < 2205u / 32u + (w % 2u); i++) {   /* (68.9 blocks of 32 a window) */
+                    mix_block(out, 32u);
+                    for (j = 0; j < 32u; j++) {
+                        r += (int64_t)out[2u * j] * out[2u * j];
+                        if (prev < 0 && out[2u * j] >= 0) z++;
+                        prev = out[2u * j];
+                    }
+                }
+                printf(" %d/%u", (int)sqrt((double)r / (i * 32u)), z * 20u);
+            }
+            printf("\n");
+            trk_note_off(&trk[0], 57);
+        }
     }
     /* a drum hit's pitch: the Log at 0 and +12, its zero crossings over 0.2 s (an octave up: about twice) */
     {

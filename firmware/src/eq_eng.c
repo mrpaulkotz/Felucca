@@ -6,11 +6,16 @@
  * the sends. The prototype's velocity curve ((v / 100)^1.5 x 1.25) in place of Felucca's linear one.
  * P_E0 is the instrument, P_E1 the variation (A); a drum or percussion lane is the note - 36 (eq_play.c), and its
  * hit's pitch (semitones) is eqe_pitch at the note-on: it moves the ops' pitches and their own filters.
- * The pitches, envelopes and filters move once a control block (32 samples), the gains glide across it. */
+ * The pitches, envelopes and filters move once a control block (32 samples), the gains glide across it.
+ * For Pad and Voices a patch can also have: a waveshaper on its bus (Web Audio's WaveShaper: the input clipped to
+ * +-1, then the curve) with a gain after it; up to four bus filters, peaking ones too; a modulation LFO (sine, saw or
+ * square) that moves the level (of every op, or of the bus after its filters) and the bus filters' pitch (fmask),
+ * with a pitch envelope of its own for those filters; vibrato that fades in after a delay. */
 
 typedef struct { uint8_t k; int16_t n; int32_t v, m; } eqs_seg_t;     /* a segment: kind, blocks, target, Q30 x */
-typedef struct { uint8_t t, abs; int16_t p, k, cap; } eqs_flt_t;      /* a filter: F_*, Hz or a ratio of the note
-                                                                       * (pitch 1/16 st), damping Q12, a top */
+typedef struct { uint8_t t, abs; int16_t p, k, cap, g; } eqs_flt_t;   /* a filter: F_*, Hz or a ratio of the note
+                                                                       * (pitch 1/16 st), damping Q12, a top, a
+                                                                       * peaking filter's gain - 1 (Q12) */
 typedef struct {
     uint8_t wave, bus, nf, pabs;
     int16_t p0;                                                       /* pitch: 1/16 st, of the note or MIDI */
@@ -18,9 +23,22 @@ typedef struct {
     int32_t vib, fine;                                                /* vibrato depth, detune: Q16 ratios */
     eqs_flt_t f[2];
 } eqs_op_t;
-typedef struct { uint8_t op0, nop, nbus; uint32_t vrate; eqs_flt_t f[2]; } eqs_patch_t;
+typedef struct {
+    uint8_t op0, nop, nbus;
+    uint32_t vrate;                                                   /* vibrato rate: phase a block */
+    eqs_flt_t f[4];                                                   /* the bus filters */
+    uint8_t lw, amw, fmask, shp;     /* the LFO's wave (EL_*), its level target (EA_*), bus filters it moves (bits),
+                                      * the waveshaper (0 none, else EQS_SHP[shp - 1]) */
+    uint32_t lrate;                                                   /* the LFO's rate: phase a block */
+    int16_t adc, adep, fdep;         /* level = adc + adep x LFO (Q15); filters + fdep x LFO (1/16 st) */
+    int16_t sgain;                                                    /* after the waveshaper, Q15 */
+    uint16_t fseg;                   /* the bus filters' pitch envelope (1/16 st; 0xFFFF none) */
+    uint16_t vdel, vrise;            /* vibrato: silent for vdel blocks, then up to full over vrise */
+} eqs_patch_t;
 enum { EW_SIN, EW_TRI, EW_SAW, EW_SQR, EW_NOISE };
-enum { EF_NONE, EF_LP, EF_BP, EF_HP };
+enum { EF_NONE, EF_LP, EF_BP, EF_HP, EF_PK };
+enum { EL_SIN, EL_SAW, EL_SQR };
+enum { EA_NONE, EA_OPS, EA_BUS };
 enum { ES_LIN, ES_EXP, ES_HOLD, ES_STAY, ES_END };
 #include "eq_patches.h"
 static int8_t eqe_pitch;                                              /* the next drum hit's pitch (eq_play.c sets it) */
@@ -37,9 +55,13 @@ typedef struct {
 } eqo_t;
 typedef struct {
     eqo_t o[EQS_MAXOP];
-    tsvf_t bc[2];
-    int32_t bz[2][2];
+    tsvf_t bc[4];
+    int32_t bz[4][2];
     uint32_t lph;                    /* the vibrato's phase */
+    uint32_t mph;                    /* the modulation LFO's phase */
+    int32_t am0;                     /* its level last block (Q15) */
+    int32_t fp, fps;                 /* the bus filters' pitch envelope (Q8 of 1/16 st), its step */
+    uint16_t fi, fn, age;            /* its segment and blocks left; blocks since the note-on */
     int32_t vg;                      /* the velocity's correction, Q12 */
     int32_t dp;                      /* a drum hit's pitch, 1/16 st */
     uint8_t pat, live;
@@ -67,6 +89,8 @@ static inline int32_t eqe_svf(const tsvf_t *c, const eqs_flt_t *f, int32_t in, i
         return v2;
     if (f->t == EF_BP)
         return (v1 * f->k) >> 12;
+    if (f->t == EF_PK)                                                /* (a bell: the band-pass added, +- gain) */
+        return in + ((((v1 * f->k) >> 12) * (f->g >> 2)) >> 10);
     return in - ((v1 * f->k) >> 12) - v2;
 }
 /* the phase step of a pitch (1/16 st, may pass pitch_inc's top: octaves up), 0 at or past Nyquist */
@@ -127,6 +151,12 @@ static void eqe_note_on(track_t *t, voice_t *v)
     P = &EQS_PATCH[V->pat];
     V->vg = EQS_VELG[v->vel & 127u];
     V->lph = 0;
+    V->mph = 0;
+    V->am0 = P->amw ? P->adc : 32768;
+    V->fp = 0;
+    V->fi = P->fseg;
+    V->fn = 0;
+    V->age = 0;
     for (k = 0; k < P->nbus; k++) {
         eqe_coef(&V->bc[k], &P->f[k], note16, 0);                     /* (the bus: the kit's tone stays) */
         V->bz[k][0] = V->bz[k][1] = 0;
@@ -161,13 +191,39 @@ static void eqe_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const v
     eqv_t *V = &EQE(t)[v - t->v];
     const eqs_patch_t *P;
     int32_t bus[CTL], dir[CTL], vib = 0, note16 = m->pitch16;     /* (the note, with Felucca's tune and glide) */
+    int32_t am0 = 32768, am1 = 32768, lv = 0;
     uint32_t i, k, live = 0, nb = 0, nd = 0;
     if (!V->live)
         return;
     P = &EQS_PATCH[V->pat];
+    if (V->age < 0xFFFFu)
+        V->age++;
     if (P->vrate) {
         vib = osc_sine(V->lph);
         V->lph += P->vrate;
+        if (P->vrise && V->age < P->vdel + P->vrise)               /* (fading in after its delay) */
+            vib = V->age <= P->vdel ? 0 : vib * (int32_t)(V->age - P->vdel) / P->vrise;
+    }
+    if (P->lrate) {                                                   /* the modulation LFO: -32768 .. 32767 */
+        uint32_t ph = V->mph;
+        lv = P->lw == EL_SIN ? osc_sine(ph)
+           : P->lw == EL_SAW ? (int32_t)((ph + 0x80000000u) >> 16) - 32768    /* (rising, from 0 as Web Audio's) */
+                             : (ph < 0x80000000u ? 32767 : -32767);
+        V->mph += P->lrate;
+    }
+    if (P->amw) {                                                     /* its level, gliding across the block */
+        am0 = V->am0;
+        am1 = P->adc + ((P->adep * lv) >> 15);
+        V->am0 = am1;
+    }
+    if (P->fmask) {                                                   /* the bus filters it moves */
+        int32_t fo;
+        if (P->fseg != 0xFFFFu)
+            eqe_seg(&V->fi, &V->fn, &V->fp, &V->fps);
+        fo = (V->fp >> 8) + ((P->fdep * lv) >> 15);
+        for (k = 0; k < P->nbus; k++)
+            if ((P->fmask >> k) & 1u)
+                eqe_coef(&V->bc[k], &P->f[k], note16, fo);
     }
     for (k = 0; k < P->nop; k++) {
         const eqs_op_t *O = &EQS_OP[P->op0 + k];
@@ -185,6 +241,10 @@ static void eqe_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const v
         g0 = o->g0;
         g1 = o->g >> 8;
         o->g0 = g1;
+        if (P->amw == EA_OPS) {                                       /* (the LFO's level on every op) */
+            g0 = (g0 * am0) >> 15;
+            g1 = (g1 * am1) >> 15;
+        }
         dg = g1 - g0;
         if (O->wave != EW_NOISE) {
             int32_t x = O->fine + (O->vib ? (int32_t)(((int64_t)O->vib * vib) >> 15) : 0);
@@ -219,8 +279,16 @@ static void eqe_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const v
         return;
     for (i = 0; i < n; i++) {
         int32_t s = nb ? bus[i] : 0;
+        if (nb && P->shp) {                                           /* the waveshaper: clipped to +-1, its curve */
+            const int16_t *c = EQS_SHP[P->shp - 1u];
+            int32_t x = clamp(s, -32768, 32767) + 32768, j = x >> 10;
+            s = c[j] + (((c[j + 1] - c[j]) * (x & 1023)) >> 10);
+            s = (s * P->sgain) >> 15;
+        }
         for (k = 0; nb && k < P->nbus; k++)
             s = eqe_svf(&V->bc[k], &P->f[k], s, V->bz[k]);
+        if (P->amw == EA_BUS)
+            s = (int32_t)(((int64_t)s * (am0 + (((am1 - am0) * (int32_t)i) >> 5))) >> 15);
         if (nd)
             s += dir[i];
         out[i] += voice_amp((s * V->vg) >> 12, m, i);

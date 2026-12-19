@@ -4,16 +4,15 @@
  * and presets stand in for our instruments until we make our own (EQ_SND). The UI starts and stops it
  * (eq_play_start, eq_play_stop) and asks for a note to audition (eq_audition). */
 
-/* the sounds: per instrument, per variation (A), an engine and its preset. Ours (eq_eng.c, the prototype's): the Felt
- * kit, Mallet, Organ, Percussion; Felucca's stand-ins for Pad and Voices until they are ours too */
+/* the sounds: per instrument, per variation (A), an engine and its preset: all ours (eq_eng.c, the prototype's) */
 typedef struct { uint8_t eng, preset; } eq_snd_t;
 static const eq_snd_t EQ_SND[EQ_NINST][4] = {
     {{ENGI_EQ, 0}, {ENGI_EQ, 1}, {ENGI_EQ, 2}, {ENGI_EQ, 3}},               /* Felt kit */
     {{ENGI_EQ, 4}, {ENGI_EQ, 5}, {ENGI_EQ, 6}, {ENGI_EQ, 7}},               /* Mallet */
     {{ENGI_EQ, 8}, {ENGI_EQ, 9}, {ENGI_EQ, 10}, {ENGI_EQ, 11}},             /* Organ */
     {{ENGI_EQ, 12}, {ENGI_EQ, 13}, {ENGI_EQ, 14}, {ENGI_EQ, 15}},           /* Percussion */
-    {{ENGI_PHYS, 7}, {ENGI_FM6, 4}, {0, 10}, {0, 11}},                      /* Pad: DRONE STRING, FM6 PAD, ANALOG WIND STRINGS */
-    {{11, 3}, {0, 5}, {11, 1}, {6, 3}}};                                    /* Voices: NOISE METAL, SINE KEY, RAIN, TRIO RING BELL */
+    {{ENGI_EQ, 16}, {ENGI_EQ, 17}, {ENGI_EQ, 18}, {ENGI_EQ, 19}},           /* Pad */
+    {{ENGI_EQ, 20}, {ENGI_EQ, 21}, {ENGI_EQ, 22}, {ENGI_EQ, 23}}};          /* Voices */
 /* a drum or percussion instrument's lanes as notes: our engine's lane is the note - 36 (eq_eng.c) */
 static const uint8_t EQ_LANE_NOTE[EQ_NINST][EQ_NLANE] = {
     {36, 37, 38, 39, 40, 41}, {0}, {0}, {36, 37, 38, 39, 40, 41}, {0}, {0}};
@@ -244,8 +243,13 @@ static void eq_play_track(uint32_t t, uint32_t p, uint32_t local, uint32_t step)
         for (k = 0; tr && k < nn; k++)
             ch[k] = (uint8_t)eq_clamp(ch[k] + tr, 24, 108);
         eq_rel(t);
-        eq_roll(t, ch, nn, EQ_VEL[s->m.lv & 3u] ? EQ_VEL[s->m.lv & 3u] : EQ_VEL[2], s->m.roll, s->m.rt, step,
-                eq_hold_len(&eq_steps[slot][0], i, h->len) * step - step / 8u);
+        {
+            uint32_t hold = eq_hold_len(&eq_steps[slot][0], i, h->len) * step - step / 8u;
+            if (kind == K_PAD && hold < 2u * step)          /* (a pad sounds two steps at least, as the prototype's) */
+                hold = 2u * step;
+            eq_roll(t, ch, nn, EQ_VEL[s->m.lv & 3u] ? EQ_VEL[s->m.lv & 3u] : EQ_VEL[2], s->m.roll, s->m.rt, step,
+                    hold);
+        }
         return;
     }
     for (l = 0; l < EQ_INST[in].nlane; l++)
