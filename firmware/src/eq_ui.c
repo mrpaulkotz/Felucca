@@ -63,11 +63,16 @@ static const char *const EQ_TFL[TFX_N][4] = {{"Shape", "Time", "Amount", "On/Off
 #define EQ_STEPPG(tp) ((tp) == TP_CHORD || (tp) == TP_FEEL || (tp) == TP_ROLLS)   /* one step at a time (the cursor) */
 static const char *const EQ_LVN[4] = {"Neutral", "Ghost", "Neutral", "Accent"};
 static const uint8_t EQ_ENVP[4] = {P_ATK, P_DEC, P_REL, P_SUS};   /* the Instrument page's (Felucca's ADSR) */
-/* REC held on the track's pages: clear what (S). Sequence: the track's steps in this part (its length stays). Track:
- * its sequences in every part, its effect pages and envelope (the preset's) as new. Part: every track's sequence in
- * this part. Song: every sequence, every track's effects and envelope. Blocks, parts, instruments, the Mixer and the
- * tempo stay */
-enum { CL_SEQ, CL_TRACK, CL_PART, CL_SONG, CL_N };
+/* REC held: clear or delete what (S or ④ picks, OCT+ does it). The choices by screen (eq_clear_open):
+ * - Song and Mixer: Delete song (the slot's saved copies erased, a new song in it), Clear song (every sequence's
+ *   steps, every track's effects and envelope; blocks, parts, instruments, the Mixer and the tempo stay), Clear
+ *   performance FX (its recording)
+ * - Part: Clear part (every track's steps in it), Delete part (its blocks go, and its sequences no other part plays)
+ * - the track's pages: Clear sequence (its steps here: notes, feel, chords, rolls; swing back to none; its length
+ *   stays), Reset track (as in a new song: its sequences in every part empty, 16 steps 4/4, its instrument, variation,
+ *   envelope and effect pages; its Mixer channel and mute stay)
+ * - the FX screen: Clear performance FX */
+enum { CL_SEQ, CL_TRACK, CL_PART, CL_SONG, CL_DEL_SONG, CL_DEL_PART, CL_PFX, CL_N };
 enum { PK_ADD, PK_CHANGE, PK_NEW };                        /* the lists (the prototype's openPick modes) */
 #define IT_NEWPART 0x80u                                   /* list items: New part, Blank part, Part L, Copy Part L */
 #define IT_BLANK 0x81u
@@ -97,8 +102,8 @@ static struct {
     int32_t mpk[5][2];               /* their peaks for this drawing (taken once: the screen is drawn in two bands) */
     uint32_t shown;                  /* the step playing when last drawn */
     uint8_t fxprev, cprev;           /* the screen FX and the question came from */
-    uint8_t cmode;                   /* the question: 0 clear the FX recording, 1 clear what (csel, on S) */
-    uint8_t csel;                    /* CL_*: what */
+    uint8_t copt[3], cn;             /* the question's choices (CL_*), how many */
+    uint8_t csel;                    /* the one picked */
     uint8_t ssel, sprev;             /* the Songs list: the slot picked, the screen it came from */
     uint32_t save_t0;                /* SAVE held since (0: up) */
     uint8_t save_long;               /* held long enough: the Songs list opened */
@@ -645,8 +650,8 @@ static void eq_turn(uint32_t k, int32_t d)                 /* k: 1..4 the knobs,
             eq.ssel = (uint8_t)eq_clamp((int32_t)eq.ssel + d, 0, EQF_SLOTS - 1);
         break;
     case EQ_CONFIRM:
-        if (eq.cmode && k == 7u)                           /* S: what to clear */
-            eq.csel = (uint8_t)eq_clamp((int32_t)eq.csel + d, 0, CL_N - 1);
+        if (k == 7u || k == 4u)                            /* S or ④: what */
+            eq.csel = (uint8_t)eq_clamp((int32_t)eq.csel + d, 0, (int32_t)eq.cn - 1);
         break;
     case EQ_PICK:                                          /* ④: the item */
         if (k == 4)
@@ -658,37 +663,121 @@ static void eq_turn(uint32_t k, int32_t d)                 /* k: 1..4 the knobs,
     }
 }
 
-static void eq_clear(uint32_t what)                        /* CL_*: the track's pages' question, confirmed */
+static void eq_song_fresh(uint32_t slot)                   /* a new song, in slot `slot` */
 {
-    static const char *const MSG[CL_N] = {"Sequence cleared", "Track cleared", "Part cleared", "Song cleared"};
-    uint32_t s, t;
-    fm1_irq_off();                                         /* (the player reads the steps) */
-    for (s = 0; s < EQ_SEQS; s++) {
-        uint32_t tr = eq_seqh[s].track, hit = 0;
-        if (tr == EQ_FREE)
-            continue;
-        switch (what) {
-        case CL_SEQ: hit = s == eq_slot(); break;
-        case CL_TRACK: hit = tr == eq.row; break;
-        case CL_PART: hit = s == eqs.pseq[eq.part][tr]; break;
-        default: hit = 1;
-        }
-        if (hit)
-            memset(eq_steps[s], 0, sizeof eq_steps[s]);
-    }
-    eqr.held = 0;
+    uint32_t t;
+    eq_play_stop();
+    fm1_irq_off();
+    eq_song_new();
+    eqx.nev = 0;
+    eqx.ai = 0;
     fm1_irq_on();
+    eqs.name[5] = (char)('1' + slot);
     for (t = 0; t < EQ_TRACKS; t++)
-        if (what == CL_SONG || (what == CL_TRACK && t == eq.row)) {
-            eq_fx_default(t);
-            eq_sound(t);                                   /* (the preset's envelope again) */
+        eq_sound(t);
+    eq_mix_apply();
+    eqf.slot = (uint8_t)slot;
+    eq.cur = 0;
+    eq.start = 0;
+    eq.part = 0;
+    eq.row = 0;
+}
+/* part p deleted: its blocks go (none left: one block of the first part there is), and the sequences no other part
+ * plays are freed. 0 done, -1 it is the only part */
+static int eq_part_delete(uint32_t p)
+{
+    uint32_t t, q, i, n = 0, first = EQ_PARTS;
+    for (q = 0; q < EQ_PARTS; q++)
+        if (q != p && ((eqs.used >> q) & 1u) && first == EQ_PARTS)
+            first = q;
+    if (first == EQ_PARTS || !((eqs.used >> p) & 1u))
+        return -1;
+    eq_play_stop();
+    fm1_irq_off();
+    for (t = 0; t < EQ_TRACKS; t++) {
+        uint32_t slot = eqs.pseq[p][t], shared = 0;
+        for (q = 0; q < EQ_PARTS; q++)
+            shared |= q != p && ((eqs.used >> q) & 1u) && eqs.pseq[q][t] == slot;
+        if (!shared)
+            eq_seqh[slot].track = EQ_FREE;
+    }
+    for (i = 0; i < eqs.nblock; i++)
+        if (eqs.block[i] != p)
+            eqs.block[n++] = eqs.block[i];
+    if (!n)
+        eqs.block[n++] = (uint8_t)first;
+    eqs.nblock = (uint8_t)n;
+    eqs.used &= (uint8_t)~(1u << p);
+    fm1_irq_on();
+    eq.cur = (uint8_t)(eq.cur < n ? eq.cur : n - 1u);
+    eq.start = 0;
+    eq.part = (uint8_t)first;
+    eq.row = 0;
+    return 0;
+}
+static void eq_clear(uint32_t what)                        /* CL_*: the question, answered */
+{
+    static const char *const MSG[CL_N] = {"Sequence cleared", "Track reset", "Part cleared", "Song cleared",
+                                          "Song deleted", "Part deleted", "Perf FX cleared"};
+    uint32_t s, t;
+    what = what < CL_N ? what : CL_SEQ;
+    if (what == CL_PFX) {                                  /* (the ISR clears it) */
+        eqx.clear = 1;
+    } else if (what == CL_DEL_SONG) {
+        uint32_t slot = eqf.slot;
+        if (eq_erase_slot(slot)) {
+            eq_message("Delete failed");
+            return;
         }
-    eq_message(MSG[what < CL_N ? what : CL_SONG]);
+        eq_song_fresh(slot);
+    } else if (what == CL_DEL_PART) {
+        if (eq_part_delete(eq.part)) {
+            eq_message("The only part: kept");
+            return;
+        }
+    } else {
+        fm1_irq_off();                                     /* (the player reads the steps) */
+        for (s = 0; s < EQ_SEQS; s++) {
+            uint32_t tr = eq_seqh[s].track, hit = 0;
+            if (tr == EQ_FREE)
+                continue;
+            switch (what) {
+            case CL_SEQ: hit = s == eq_slot(); break;
+            case CL_TRACK: hit = tr == eq.row; break;
+            case CL_PART: hit = s == eqs.pseq[eq.part][tr]; break;
+            default: hit = 1;
+            }
+            if (!hit)
+                continue;
+            memset(eq_steps[s], 0, sizeof eq_steps[s]);
+            eq_seqh[s].swing = 50;
+            if (what == CL_TRACK) {
+                eq_seqh[s].len = 16;
+                eq_seqh[s].sig = EQ_SIG_44;
+            }
+        }
+        eqr.held = 0;
+        if (what == CL_TRACK) {                            /* (its steps are empty: no conversion) */
+            eqs.instr[eq.row] = eq.row;
+            eqs.ivar[eq.row] = 0;
+        }
+        fm1_irq_on();
+        for (t = 0; t < EQ_TRACKS; t++)
+            if (what == CL_SONG || (what == CL_TRACK && t == eq.row)) {
+                eq_fx_default(t);
+                eq_sound(t);                               /* (the preset's envelope again) */
+            }
+        if (what == CL_TRACK) {
+            eq.lane = 0;
+            if (eq.tp == TP_CHORD && !eq_mel())
+                eq.tp = TP_SEQ;
+        }
+    }
+    eq_message(MSG[what]);
 }
 static void eq_songs_load(void)                            /* OCT+ on the Songs list: the slot's song (empty: a new one) */
 {
     char m[24];
-    uint32_t t;
     if (eqf.area[eq.ssel] >= 0) {
         if (eq_load_song(eq.ssel)) {
             eq_message("Load failed");
@@ -697,17 +786,7 @@ static void eq_songs_load(void)                            /* OCT+ on the Songs 
         str_cpy(m, "Loaded ", sizeof m);
         eq_cat(m, eqs.name, sizeof m);
     } else {
-        eq_play_stop();
-        fm1_irq_off();
-        eq_song_new();
-        eqx.nev = 0;
-        eqx.ai = 0;
-        fm1_irq_on();
-        eqs.name[5] = (char)('1' + eq.ssel);
-        for (t = 0; t < EQ_TRACKS; t++)
-            eq_sound(t);
-        eq_mix_apply();
-        eqf.slot = eq.ssel;
+        eq_song_fresh(eq.ssel);
         str_cpy(m, "New song", sizeof m);
     }
     eq.cur = 0;
@@ -727,6 +806,26 @@ static void eq_save_btn(uint32_t s)                        /* SAVE: the song int
         eq_cat(m, t, sizeof m);
     }
     eq_message(m);
+}
+/* REC held: the question, its choices by the screen (none on the lists and the question itself) */
+static void eq_clear_open(void)
+{
+    static const uint8_t O[4][3] = {{CL_DEL_SONG, CL_SONG, CL_PFX}, {CL_PART, CL_DEL_PART}, {CL_SEQ, CL_TRACK},
+                                    {CL_PFX}};
+    static const uint8_t N[4] = {3, 2, 2, 1}, SEL[4] = {1, 0, 0, 0};   /* (Song: Clear song picked first) */
+    uint32_t c;
+    switch (eq.scr) {
+    case EQ_SONG: case EQ_MIX: c = 0; break;
+    case EQ_PART: c = 1; break;
+    case EQ_SEQ: c = 2; break;
+    case EQ_FX: c = 3; break;
+    default: return;
+    }
+    memcpy(eq.copt, O[c], sizeof eq.copt);
+    eq.cn = N[c];
+    eq.csel = SEL[c];
+    eq.cprev = eq.scr;
+    eq_go(EQ_CONFIRM);
 }
 static void eq_into(void)                                  /* OCT+ */
 {
@@ -760,17 +859,14 @@ static void eq_into(void)                                  /* OCT+ */
             eq.edit = 1;
         }
         break;
-    case EQ_CONFIRM:
-        if (eq.cmode == 0) {                               /* the FX recording (the ISR clears it) */
-            eqx.clear = 1;
-            eq_go(eq.cprev);
-            break;
-        }
-        eq_clear(eq.csel);
-        eq_go(eq.cprev);
+    case EQ_CONFIRM: {                                     /* (a deleted part: the Song screen) */
+        uint32_t what = eq.copt[eq.csel < eq.cn ? eq.csel : 0u];
+        eq_go(what == CL_DEL_PART ? EQ_SONG : eq.cprev);
+        eq_clear(what);
         eq.edit = 0;
         eq.cursor = 0;
         break;
+    }
     }
 }
 static void eq_back(void)                                  /* OCT- */
@@ -1076,12 +1172,7 @@ static void eq_input(void)
             eq.rec_t0 = now | 1u;
         } else if (!eq.rec_long && now - eq.rec_t0 > EQ_MS(600u)) {
             eq.rec_long = 1;
-            if (eq.scr != EQ_CONFIRM) {                    /* the track's pages: its sequence; else the FX */
-                eq.cmode = (uint8_t)(eq.scr == EQ_SEQ ? 1u : 0u);
-                eq.csel = CL_SEQ;
-                eq.cprev = eq.scr;
-                eq_go(EQ_CONFIRM);
-            }
+            eq_clear_open();
         }
     } else {
         if (eq.rec_t0 && !eq.rec_long) {
@@ -1271,7 +1362,7 @@ static const char *eq_label(char k)                        /* the control's labe
     case EQ_FX:
         return k == '4' ? "Setting" : 0;
     case EQ_CONFIRM:
-        return k == 'S' && eq.cmode ? "What" : 0;
+        return (k == 'S' || k == '4') && eq.cn > 1u ? "What" : 0;
     case EQ_SONGS:
         return k == 'S' ? "Slot" : 0;
     case EQ_MIX: {
@@ -1924,37 +2015,39 @@ static void eq_draw_fx(void)
     for (e = 0; e < PX_N; e++)
         eq_text(e % 2u ? 131 : 13, 70 + (int32_t)(e / 2u) * 26, &AF_EQB, EQX_NAME[e], EQ_W, 0);
 }
-static void eq_draw_confirm(void)
+static void eq_draw_confirm(void)                          /* the question: a row per choice, its name and what goes */
 {
-    static const char *const NAME[CL_N] = {"Sequence", "Track ", "Part ", "Song"};
-    static const char *const WHAT[CL_N] = {"Its steps here", "All parts, effects", "Every track", "Sequences, effects"};
-    char b[24], t[4];
-    uint32_t i;
+    static const char *const NAME[CL_N] = {"Clear sequence", "Reset track ", "Clear part ", "Clear song",
+                                           "Delete Song ", "Delete part ", "Clear performance FX"};
+    static const char *const WHAT[CL_N] = {"Its steps: notes, feel, chords, rolls", "Every part, sound, effects",
+                                           "Every track's steps", "Every sequence, track effects",
+                                           "Its slot emptied, a new song", "Its blocks and sequences",
+                                           "Its recording"};
+    char b[32], t[4];
+    uint32_t i, w;
     eq_bar();
-    if (eq.cmode == 0) {
-        eq_title("Clear performance FX?");
-        eq_text(13, 76, &AF_EQB, "Oct + Confirm clear", EQ_W, 0);
-        eq_text(13, 105, &AF_EQB, "Oct - Cancel", EQ_W, 0);
-        return;
-    }
-    eq_title("Clear what?");                               /* S picks; the rows as the Part screen's */
-    for (i = 0; i < CL_N; i++) {
-        int32_t y = 60 + 28 * (int32_t)i;
-        str_cpy(b, NAME[i], sizeof b);
-        if (i == CL_TRACK) {
+    eq_title(eq.cn > 1u ? "Clear what?" : "Clear?");
+    for (i = 0; i < eq.cn; i++) {
+        int32_t y = 58 + 44 * (int32_t)i;
+        w = eq.copt[i];
+        str_cpy(b, NAME[w], sizeof b);
+        t[0] = 0;
+        if (w == CL_TRACK) {
             eq_dec(t, eq.row + 1u);
-            eq_cat(b, t, sizeof b);
-        } else if (i == CL_PART) {
+        } else if (w == CL_DEL_SONG) {
+            eq_dec(t, eqf.slot + 1u);
+        } else if (w == CL_PART || w == CL_DEL_PART) {
             t[0] = (char)('A' + eq.part);
             t[1] = 0;
-            eq_cat(b, t, sizeof b);
         }
+        eq_cat(b, t, sizeof b);
         if (i == eq.csel)
-            eq_frame(6, y - 4, 228, 26, 4, 2, EQ_W, EQ_BG, EQ_BG);
+            eq_frame(6, y - 6, 228, 42, 4, 2, EQ_W, EQ_BG, EQ_BG);
         eq_text(16, y, &AF_EQB, b, EQ_W, 0);
-        eq_text(224, y + 2, &AF_EQK, WHAT[i], EQ_GREY, 2);
+        eq_text(16, y + 19, &AF_EQK, WHAT[w], EQ_GREY, 0);
     }
-    eq_text(13, 205, &AF_EQB, "Oct + Clear", EQ_W, 0);
+    w = eq.copt[eq.csel < eq.cn ? eq.csel : 0u];
+    eq_text(13, 205, &AF_EQB, w == CL_DEL_SONG || w == CL_DEL_PART ? "Oct + Delete" : "Oct + Clear", EQ_W, 0);
     eq_text(227, 205, &AF_EQB, "Oct - Cancel", EQ_W, 2);
 }
 

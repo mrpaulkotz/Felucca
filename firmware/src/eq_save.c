@@ -195,6 +195,26 @@ static int eq_save_song(uint32_t s)
     return 0;
 }
 
+/* slot s emptied: every copy of it in flash erased (its header's sector: an older copy would come back at the next
+ * scan otherwise). 0 done, else an error. Stops the song */
+static int eq_erase_slot(uint32_t s)
+{
+    uint32_t a;
+    eqf_hdr_t h;
+    int rc = 0;
+    if (!eqf.scanned)
+        eqf_scan();
+    if (s >= EQF_SLOTS)
+        return -1;
+    eq_play_stop();
+    for (a = 0; a < EQF_AREAS; a++)
+        if (eqf_valid(a, &h) && h.slot == s)
+            rc |= eqf_erase(EQF_BASE[a]);
+    eqf.area[s] = -1;
+    eqf.name[s][0] = 0;
+    return rc;
+}
+
 /* slot s into the song: 0 loaded, else an error (the song as it was if the slot is empty or does not check out) */
 static int eq_load_song(uint32_t s)
 {

@@ -41,6 +41,14 @@ static void eq_blocks(uint32_t n)                          /* audio: n blocks of
     static int32_t out[64];
     while (n--) mix_block(out, 32u);
 }
+static void eq_rec_hold(void)                              /* REC held 0.8 s, then let go */
+{
+    uint32_t k;
+    fm1_in.buttons |= 1u << panel.btn[B_REC];
+    for (k = 0; k < 50u; k++) eq_frame_host();
+    fm1_in.buttons &= ~(1u << panel.btn[B_REC]);
+    eq_frame_host();
+}
 static void eq_hold(uint32_t k, int down)                   /* white key k held or let go, the audio after it */
 {
     if (down) fm1_in.notes |= 1u << EQ_WHITE[k];
@@ -431,49 +439,46 @@ int main(int argc, char **argv)
     fm1_in.buttons &= ~(1u << panel.btn[B_HOME]);
     eq_frame_host();
 
-    /* REC held on a track page: clear what? S picks Sequence, Track, Part or Song; OCT+ clears, OCT- cancels */
+    /* REC held on a track page: Clear sequence or Reset track; on the Part screen: Clear part or Delete part. S or ④
+     * picks, OCT+ does it, OCT- cancels */
     {
         uint32_t n0 = 0, n3 = 0, i;
-        fm1_in.buttons |= 1u << panel.btn[B_REC];
-        for (k = 0; k < 50u; k++) eq_frame_host();
-        fm1_in.buttons &= ~(1u << panel.btn[B_REC]);
-        eq_frame_host();
+        eq_rec_hold();
         eq_shot("40b_clear_what");
-        eq_turn_host(EN_SELECT, 3);
-        eq_shot("40c_clear_song");
-        eq_turn_host(EN_SELECT, -3);
-        printf("  clear: choice %u, ", eq.csel);
+        eq_turn_host(EN_SELECT, 1);
+        eq_shot("40c_clear_track");
+        eq_turn_host(EN_K4, -1);
+        printf("  clear: choices %u, picked %u, ", eq.cn, eq.csel);
         eq_tap(B_OCTDN);
         printf("cancelled: scr %u page %u; ", eq.scr, eq.tp);
-        fm1_in.buttons |= 1u << panel.btn[B_REC];
-        for (k = 0; k < 50u; k++) eq_frame_host();
-        fm1_in.buttons &= ~(1u << panel.btn[B_REC]);
-        eq_frame_host();
+        eq_seqh[eq_slot()].swing = 60;
+        eq_rec_hold();
         eq_tap(B_OCTUP);
         for (i = 0; i < EQ_STEPS; i++) {
             n3 += eq_steps[eqs.pseq[0][2]][i].m.note != 0;
             n0 += EQ_LV(eq_steps[eqs.pseq[0][0]][i].lane[0]) != 0;
         }
-        printf("sequence: track 3 steps on %u, track 1 kicks %u, scr %u\n", n3, n0, eq.scr);
+        printf("sequence: track 3 steps on %u, track 1 kicks %u swing %u, scr %u (%s)\n", n3, n0,
+               eq_seqh[eq_slot()].swing, eq.scr, eq.msg);
         eq_shot("40d_cleared");
-        fm1_in.buttons |= 1u << panel.btn[B_REC];             /* Track: its effects too (Drive was 30) */
-        for (k = 0; k < 50u; k++) eq_frame_host();
-        fm1_in.buttons &= ~(1u << panel.btn[B_REC]);
-        eq_frame_host();
-        eqs.tfp[eq.row][1][TFX_DRIVE][2] = 60;            /* (the track being cleared: Drive 60, on) */
+        eqs.tfp[eq.row][1][TFX_DRIVE][2] = 60;            /* (the track being reset: Drive 60, on; Soft) */
         eqs.tfp[eq.row][1][TFX_DRIVE][3] = 1;
-        printf("  clear track %u: drive %d, ", eq.row + 1u, eqs.tfp[eq.row][1][TFX_DRIVE][2]);
+        eqs.ivar[eq.row] = 1;
+        eq_seqh[eq_slot()].len = 40;
+        printf("  reset track %u: drive %d var %u len %u, ", eq.row + 1u, eqs.tfp[eq.row][1][TFX_DRIVE][2],
+               eqs.ivar[eq.row], eq_seqh[eq_slot()].len);
+        eq_rec_hold();
         eq_turn_host(EN_SELECT, 1);
         eq_tap(B_OCTUP);
-        printf("after %d on %d, tremolo amount %d, fx %u %u; track 1 kicks still %u\n", eqs.tfp[eq.row][1][TFX_DRIVE][2], eqs.tfp[eq.row][1][TFX_DRIVE][3], eqs.tfp[eq.row][0][TFX_TREM][2], eqs.tfx[eq.row][0], eqs.tfx[eq.row][1], n0);
-        fm1_in.buttons |= 1u << panel.btn[B_REC];             /* Part A: every track's sequence in it */
-        for (k = 0; k < 50u; k++) eq_frame_host();
-        fm1_in.buttons &= ~(1u << panel.btn[B_REC]);
-        eq_frame_host();
-        eq_turn_host(EN_SELECT, 2);
+        printf("after %d on %d var %u len %u, tremolo amount %d, fx %u %u (%s)\n", eqs.tfp[eq.row][1][TFX_DRIVE][2],
+               eqs.tfp[eq.row][1][TFX_DRIVE][3], eqs.ivar[eq.row], eq_seqh[eq_slot()].len,
+               eqs.tfp[eq.row][0][TFX_TREM][2], eqs.tfx[eq.row][0], eqs.tfx[eq.row][1], eq.msg);
+        eq_tap(B_OCTDN);                                       /* the Part screen: Clear part A */
+        eq_rec_hold();
+        eq_shot("40e_clear_part");
         eq_tap(B_OCTUP);
-        for (i = n0 = 0; i < EQ_STEPS; i++) n0 += EQ_LV(eq_steps[eqs.pseq[0][0]][i].lane[0]) != 0;
-        printf("  clear part A: track 1 kicks %u (%s)\n", n0, eq.msg);
+        for (i = n3 = 0; i < EQ_STEPS; i++) n3 += eq_steps[eqs.pseq[0][2]][i].m.note != 0;
+        printf("  clear part A: track 3 notes %u (%s), scr %u\n", n3, eq.msg, eq.scr);
     }
 
     /* the effects on sines (track 4: settings set here). e: the Mixer's EQ; ty, p: Track FX 1; cmp: the Mixer's comp */
@@ -979,6 +984,58 @@ int main(int argc, char **argv)
                     if (eq_inst_melodic(in)) printf("  ~%u Hz (A4 440)", xs * 10u / 3u);
                     printf("\n");
                 }
+    }
+    /* REC held on the Song screen: Delete song, Clear song, Clear performance FX; Delete part from the Part screen */
+    {
+        int p;
+        uint32_t i, freed0 = eq_free_slots();
+        eq_go(EQ_SONG);
+        p = eq_part_new(-1);                                   /* a part B in blocks 2 and 4 */
+        eqs.block[eqs.nblock++] = (uint8_t)p;
+        eqs.block[eqs.nblock++] = 0;
+        eqs.block[eqs.nblock++] = (uint8_t)p;
+        eq.part = (uint8_t)p;
+        eq_go(EQ_PART);
+        eq_frame_host();
+        printf("  delete part %c: blocks", 'A' + p);
+        for (i = 0; i < eqs.nblock; i++) printf(" %c", 'A' + eqs.block[i]);
+        eq_rec_hold();
+        eq_turn_host(EN_K4, 1);
+        eq_shot("55_delete_part");
+        eq_tap(B_OCTUP);
+        printf(" -> blocks");
+        for (i = 0; i < eqs.nblock; i++) printf(" %c", 'A' + eqs.block[i]);
+        printf(", used %02x, free slots %u (was %u), scr %u (%s)\n", eqs.used, eq_free_slots(), freed0, eq.scr, eq.msg);
+        eq_part_delete(1);                                     /* B and C go: A is the only part, kept */
+        eq_part_delete(2);
+        eq.part = 0;
+        eq_go(EQ_PART);
+        eq_rec_hold();
+        eq_turn_host(EN_K4, 1);
+        eq_tap(B_OCTUP);
+        printf("  delete the only part: used %02x (%s)\n", eqs.used, eq.msg);
+        eq_go(EQ_SONG);
+
+        eqx_ev[0].t = 4; eqx_ev[0].k = 0; eqx_ev[0].i = 7;   /* Clear performance FX */
+        eqx.nev = 1;
+        eq_rec_hold();
+        eq_shot("56_clear_song_menu");
+        eq_turn_host(EN_SELECT, 1);
+        eq_tap(B_OCTUP);
+        eq_blocks(1u);
+        printf("  clear perf FX from the Song screen: events %u (%s)\n", eqx.nev, eq.msg);
+
+        printf("  delete song: save to slot 6 -> %d, ", eq_save_song(1));
+        eq_save_song(1);                                       /* (twice: two copies of slot 2 in flash) */
+        eq_save_song(5);
+        eq_save_song(1);                                       /* (slot 2 the open one) */
+        eq_rec_hold();
+        eq_turn_host(EN_K4, -1);
+        eq_shot("57_delete_song");
+        eq_tap(B_OCTUP);
+        eqf_scan();
+        printf("deleted: slot 6 area %d, slot 2 area %d, song \"%s\" blocks %u, open slot %u (%s)\n", eqf.area[5],
+               eqf.area[1], eqs.name, eqs.nblock, eqf.slot + 1u, eq.msg);
     }
     {   /* Feel: the kick and the organ at Ghost, Neutral and Accent (the peaks) */
         static int32_t out[64];
