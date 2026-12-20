@@ -404,7 +404,9 @@ static void eq_copy_do(uint32_t q)
         shared |= p != q && ((eqs.used >> p) & 1u) && eqs.pseq[p][t] == dst;
     fm1_irq_off();                                         /* (the player reads them) */
     if (shared) {
-        int s = eq_seq_new(t, (int)src);
+        int s;
+        eq_seq_gc();
+        s = eq_seq_new(t, (int)src);
         if (s >= 0)
             eqs.pseq[q][t] = (uint8_t)s;
         fm1_irq_on();
@@ -512,12 +514,16 @@ static void eq_turn_part(uint32_t k, int32_t d)
         break;
     case 7: {                                              /* S: the track's sequence; past the last one, a new one */
         uint8_t list[EQ_SEQS];
-        uint32_t n = eq_track_seqs(eq.row, list), i;
+        uint32_t n, i;
+        eq_seq_gc();
+        n = eq_track_seqs(eq.row, list);
         int32_t j;
         for (i = 0; i < n && list[i] != eq_slot(); i++)
             ;
         j = (int32_t)i + d;
-        if (j >= (int32_t)n) {
+        if (j >= (int32_t)n && i == n - 1u && eq_seq_blank(eq_slot())) {
+            j = (int32_t)n - 1;                            /* on a blank one already: no more */
+        } else if (j >= (int32_t)n) {
             int s = eq_seq_new(eq.row, -1);
             if (s >= 0)
                 list[n++] = (uint8_t)s;

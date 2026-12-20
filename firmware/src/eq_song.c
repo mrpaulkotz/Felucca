@@ -153,6 +153,32 @@ static uint32_t eq_track_seqs(uint32_t t, uint8_t *out)    /* track t's sequence
     return n;
 }
 /* a new sequence for track t: empty (16 steps, 4/4), or a copy of slot src; -1 when the song has no room */
+static int eq_seq_blank(uint32_t s)                         /* no step holds anything */
+{
+    const uint8_t *b = (const uint8_t *)eq_steps[s];
+    uint32_t i;
+    for (i = 0; i < sizeof eq_steps[s]; i++)
+        if (b[i])
+            return 0;
+    return 1;
+}
+static int eq_seq_played(uint32_t s)                        /* some part made plays it */
+{
+    uint32_t p;
+    for (p = 0; p < EQ_PARTS; p++)
+        if (((eqs.used >> p) & 1u) && eqs.pseq[p][eq_seqh[s].track] == s)
+            return 1;
+    return 0;
+}
+/* blank sequences no part plays are given back (S past a track's last one makes them; nothing is lost). Not while a
+ * part is being made: its new sequences aren't played until it's marked used */
+static void eq_seq_gc(void)
+{
+    uint32_t s;
+    for (s = 0; s < EQ_SEQS; s++)
+        if (eq_seqh[s].track != EQ_FREE && !eq_seq_played(s) && eq_seq_blank(s))
+            eq_seqh[s].track = EQ_FREE;
+}
 static int eq_seq_new(uint32_t t, int src)
 {
     uint8_t tmp[EQ_SEQS];
@@ -182,6 +208,7 @@ static const char *eq_part_room(void)
 {
     uint8_t tmp[EQ_SEQS];
     uint32_t t;
+    eq_seq_gc();
     if (eq_next_part() < 0)
         return "8 parts a song";
     if (eq_free_slots() < EQ_TRACKS)

@@ -1378,11 +1378,32 @@ int main(int argc, char **argv)
             eq_tap(B_OCTUP);
             printf("  8 parts, \"+\" then OCT+: screen %u, \"%s\"\n", eq.scr, eq.msg);
             for (k = 0; k < made; k++) eq_part_drop(mk[k]);
-            while ((q = eq_seq_new(1, -1)) >= 0) s16[n16++] = (uint8_t)q;
+            while ((q = eq_seq_new(1, -1)) >= 0) {        /* (each with a note: blank ones are given back) */
+                eq_steps[q][0].m.note = 60;
+                s16[n16++] = (uint8_t)q;
+            }
             printf("  track 2 full (%u more made): room says \"%s\", eq_part_new %d\n", n16, eq_part_room() ? eq_part_room() : "ok", eq_part_new(-1));
             for (k = 0; k < n16; k++) eq_seqh[s16[k]].track = EQ_FREE;
             printf("  after: used %02x (was %02x), free slots %u\n", eqs.used, used0, eq_free_slots());
             eq.pend = 0;
+        }
+        {                                                  /* S spun on the Part screen: no slots eaten */
+            uint32_t f0 = eq_free_slots(), f1, f2, n0;
+            uint8_t lst[EQ_SEQS];
+            eq.part = 0;
+            eq.row = 1;
+            eq_go(EQ_PART);
+            n0 = eq_track_seqs(1, lst);
+            eq_turn_host(EN_SELECT, 12);                   /* 12 clicks on, past the last */
+            f1 = eq_free_slots();
+            printf("  Part A track 2, S +12: seqs %u -> %u, free slots %u -> %u, on a blank one %d\n", n0,
+                   eq_track_seqs(1, lst), f0, f1, eq_seq_blank(eqs.pseq[0][1]));
+            eq_turn_host(EN_SELECT, -12);                  /* back to the first */
+            eq_turn_host(EN_SELECT, 1);                    /* (any turn tidies) */
+            eq_turn_host(EN_SELECT, -1);
+            f2 = eq_free_slots();
+            printf("  S back: seqs %u, free slots %u (blank one given back)\n", eq_track_seqs(1, lst), f2);
+            eq_go(EQ_SONG);
         }
     }
     return 0;
