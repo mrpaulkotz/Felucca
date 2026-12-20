@@ -176,11 +176,26 @@ static int eq_seq_new(uint32_t t, int src)
     return (int)i;
 }
 /* a new part: blank (empty 16-step sequences, 4 bars) or a copy of part src; -1 when there is no room */
+/* why a new part can't be made (shown as is), 0 when it can: a free letter, a free slot for each track, and no track
+ * at its 16 already (eq_seq_new would refuse it there, half way through the part) */
+static const char *eq_part_room(void)
+{
+    uint8_t tmp[EQ_SEQS];
+    uint32_t t;
+    if (eq_next_part() < 0)
+        return "8 parts a song";
+    if (eq_free_slots() < EQ_TRACKS)
+        return "32 sequences a song";
+    for (t = 0; t < EQ_TRACKS; t++)
+        if (eq_track_seqs(t, tmp) >= EQ_SEQ_PER_TRACK)
+            return "16 sequences a track";
+    return 0;
+}
 static int eq_part_new(int src)
 {
     int p = eq_next_part();
     uint32_t t;
-    if (p < 0 || eq_free_slots() < EQ_TRACKS)
+    if (eq_part_room())
         return -1;
     for (t = 0; t < EQ_TRACKS; t++)
         eqs.pseq[p][t] = (uint8_t)eq_seq_new(t, src >= 0 ? (int)eqs.pseq[src][t] : -1);
@@ -676,15 +691,11 @@ static void eq_seed_seq(uint32_t s, const eq_seed_t *g, const eq_take_t *tk, uin
 /* a new part from seed g (4 bars, as the prototype's); -1 when there is no room */
 static int eq_part_seed(const eq_seed_t *g, uint32_t *rs)
 {
-    uint8_t tmp[EQ_SEQS];
     int p = eq_next_part();
     uint32_t t;
-    if (p < 0 || eq_free_slots() < EQ_TRACKS)
-        return -1;
-    for (t = 0; t < EQ_TRACKS; t++)
-        if (eq_track_seqs(t, tmp) >= EQ_SEQ_PER_TRACK)
-            return -1;
     eq_take_t tk;
+    if (eq_part_room())
+        return -1;
     eq_take(&tk, g, rs);
     for (t = 0; t < EQ_TRACKS; t++) {
         uint32_t s = (uint32_t)eq_seq_new(t, -1);

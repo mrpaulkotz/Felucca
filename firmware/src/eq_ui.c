@@ -211,8 +211,7 @@ static void eq_pick_open(uint32_t mode, uint32_t ret)
             if (eqs.used & (1u << p))
                 eq.pitem[eq.pn++] = (uint8_t)(IT_COPY | p);
     } else {
-        if (eq_next_part() >= 0)
-            eq.pitem[eq.pn++] = IT_NEWPART;
+        eq.pitem[eq.pn++] = IT_NEWPART;                    /* (always: when full, choosing it says why) */
         for (p = 0; p < EQ_PARTS; p++)
             if (eqs.used & (1u << p))
                 eq.pitem[eq.pn++] = (uint8_t)(IT_PART | p);
@@ -244,7 +243,16 @@ static void eq_pick_act(void)
     uint32_t it = eq.pitem[eq.psel];
     int p;
     if (it == IT_NEWPART) {
-        eq_pick_open(PK_NEW, eq.pmode);
+        if (eq_part_room())
+            eq_message(eq_part_room());
+        else if (eq.pmode == PK_ADD && eqs.nblock >= EQ_BLOCKS)
+            eq_message("64 blocks a song");
+        else
+            eq_pick_open(PK_NEW, eq.pmode);
+        return;
+    }
+    if (eq.pret == PK_ADD && eqs.nblock >= EQ_BLOCKS) {
+        eq_message("64 blocks a song");                    /* (else a part would be made and placed nowhere) */
         return;
     }
     if (IT_IS_SEED(it)) {                                  /* a seed: the variation heard, else a new one */
@@ -264,7 +272,7 @@ static void eq_pick_act(void)
         p = eq_part_new(it == IT_BLANK ? -1 : (int)(it & 7u));   /* Blank or Copy: a new letter */
     }
     if (p < 0) {
-        eq_message("No room for a part");
+        eq_message(eq_part_room() ? eq_part_room() : "No room for a part");
         return;
     }
     eq_place(eq.pret, (uint32_t)p);
@@ -295,7 +303,7 @@ static void eq_pv_start(void)
         eq_pv_drop();
         p = eq_part_seed(&EQ_SEEDS[it & 15u], &eq.rs);
         if (p < 0) {
-            eq_message("No room for a part");
+            eq_message(eq_part_room() ? eq_part_room() : "No room for a part");
             return;
         }
         eq.pv = (uint8_t)(p + 1);
@@ -305,15 +313,14 @@ static void eq_pv_start(void)
     eq_play_start(1, eq.pv - 1u, 0, 1);
 }
 
-/* ④'s choices on a block: the parts made, then "+" while a letter is free, then "-" while there are 2 blocks */
+/* ④'s choices on a block: the parts made, then "+" (when full, it says why), then "-" while there are 2 blocks */
 static uint32_t eq_opts(uint8_t *o)
 {
     uint32_t p, n = 0;
     for (p = 0; p < EQ_PARTS; p++)
         if (eqs.used & (1u << p))
             o[n++] = (uint8_t)p;
-    if (eq_next_part() >= 0)
-        o[n++] = 0x10;
+    o[n++] = 0x10;
     if (eqs.nblock > 1u)
         o[n++] = 0x20;
     return n;
@@ -324,6 +331,10 @@ static int eq_confirm_pend(void)
     if (!eq.pend || eq.cur >= eqs.nblock)
         return 0;
     if (eq.pend == 1) {
+        if (eq_part_room()) {
+            eq_message(eq_part_room());
+            return 1;
+        }
         eq.pend = 0;
         eq_pick_open(PK_NEW, PK_CHANGE);
         return 1;

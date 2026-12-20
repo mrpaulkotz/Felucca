@@ -1359,6 +1359,31 @@ int main(int argc, char **argv)
             }
             for (k = 0; k < 3u; k++) eq_part_drop(pp[k]);
         }
+        {                                                  /* a full song: New part and "+" still there, saying why */
+            uint8_t used0 = eqs.used, made = 0, mk[EQ_PARTS], s16[EQ_SEQS];
+            uint32_t k, n16 = 0;
+            int q;
+            while ((q = eq_part_new(-1)) >= 0) mk[made++] = (uint8_t)q;
+            eq_go(EQ_SONG);
+            eq_pick_open(PK_ADD, PK_ADD);
+            char lbl[24];
+            eq_item_label(eq.pitem[0], lbl);
+            eq.msg[0] = 0;
+            eq_tap(B_OCTUP);
+            printf("  8 parts (used %02x): Add block's first item \"%s\", OCT+: screen %u, \"%s\"\n", eqs.used, lbl, eq.scr, eq.msg);
+            eq_go(EQ_SONG);
+            eq.cur = 0;
+            eq.pend = 1;
+            eq.msg[0] = 0;
+            eq_tap(B_OCTUP);
+            printf("  8 parts, \"+\" then OCT+: screen %u, \"%s\"\n", eq.scr, eq.msg);
+            for (k = 0; k < made; k++) eq_part_drop(mk[k]);
+            while ((q = eq_seq_new(1, -1)) >= 0) s16[n16++] = (uint8_t)q;
+            printf("  track 2 full (%u more made): room says \"%s\", eq_part_new %d\n", n16, eq_part_room() ? eq_part_room() : "ok", eq_part_new(-1));
+            for (k = 0; k < n16; k++) eq_seqh[s16[k]].track = EQ_FREE;
+            printf("  after: used %02x (was %02x), free slots %u\n", eqs.used, used0, eq_free_slots());
+            eq.pend = 0;
+        }
     }
     return 0;
 }
