@@ -1441,6 +1441,138 @@ int main(int argc, char **argv)
                    eq_steps[eqs.pseq[0][1]][5].m.note, eq_steps[eqs.pseq[1][1]][5].m.note, eq_free_slots(), eq.scr, eq.msg);
             eq_go(EQ_SONG);
         }
+        {                                                  /* Life: the FX list, a tap on, a tap off */
+            char v[24];
+            eq_go(EQ_FX);
+            eq_hold(12u, 1);
+            eq_hold(12u, 0);
+            printf("  life: tap: on %u, last %u", eqx_on(PX_LIFE), eqx.last);
+            eq_turn_host(EN_K4, 10);
+            eqx_val(v, PX_LIFE);
+            printf(", (4) +10: %d (%s)", eqx.v[PX_LIFE], v);
+            eq.msg_t = 0;
+            eq_shot("65_fx_life_on");
+            eq_go(EQ_SONG);
+            eq_frame_host();
+            printf(", on the Song screen still %u", eqx_on(PX_LIFE));
+            eq_go(EQ_FX);
+            eq_hold(12u, 1);
+            eq_hold(12u, 0);
+            printf(", tapped again %u\n", eqx_on(PX_LIFE));
+            eqx.v[PX_LIFE] = EQX_SET[PX_LIFE].v;
+            eq_go(EQ_SONG);
+        }
+        {                                                  /* Life heard: a Cumbia take on part A, Life 0, 40, 100 */
+            static const uint8_t AMT[6] = {0, 40, 100, 0, 40, 100};
+            static const uint8_t INS[2][4] = {{0, 1, 2, 4}, {0, 3, 2, 4}};   /* kit, mallet / percussion, organ, pad */
+            static int16_t wav[2u * 44100u * 6u];
+            static int32_t out[64];
+            uint32_t rs = 777u, a, t, i, j;
+            eq_take_t tk;
+            const eq_seed_t *g = &EQ_SEEDS[1];
+            eq_play_stop();
+            eqs.muted = 0;
+            eqs.bars[0] = 4;
+            song.g[G_BPM] = 100;
+            for (a = 0; a < 6u; a++) {
+                if (a % 3u == 0u) {                        /* the band: with the Mallet, then the Percussion */
+                    rs = 777u;
+                    for (t = 0; t < EQ_TRACKS; t++) {
+                        eqs.instr[t] = INS[a / 3u][t];
+                        eqs.ivar[t] = 0;
+                        eq_sound(t);
+                    }
+                    eq_take(&tk, g, &rs);
+                    for (t = 0; t < EQ_TRACKS; t++) eq_seed_seq(eqs.pseq[0][t], g, &tk, t, &rs);
+                }
+                int32_t gmin = 32768, gmax = 32768, pmin = 99, pmax = -99, pk = 0;
+                uint64_t e2 = 0;
+                FILE *fw;
+                char path[600];
+                memset(eq_lstat, 0, sizeof eq_lstat);
+                eqx.v[PX_LIFE] = (int8_t)AMT[a];
+                eqx.keys = AMT[a] ? (uint16_t)(1u << PX_LIFE) : 0u;
+                eq_blocks(30000u);                         /* (the depth glided, the old tails gone) */
+                eq_play_start(1, 0, 0, 1);
+                for (i = 0; i < 44100u * 6u / 32u; i++) {
+                    mix_block(out, 32u);
+                    for (j = 0; j < 32u; j++) {
+                        int32_t l = out[2u * j], r = out[2u * j + 1u], x = l < 0 ? -l : l;
+                        wav[2u * (i * 32u + j)] = (int16_t)clamp(l, -32768, 32767);
+                        wav[2u * (i * 32u + j) + 1u] = (int16_t)clamp(r, -32768, 32767);
+                        pk = x > pk ? x : pk;
+                        e2 += (uint64_t)((int64_t)l * l);
+                    }
+                    if (eql.g[3] < gmin) gmin = eql.g[3];
+                    if (eql.g[3] > gmax) gmax = eql.g[3];
+                    if (trk[1].p[P_PAN] < pmin) pmin = trk[1].p[P_PAN];
+                    if (trk[1].p[P_PAN] > pmax) pmax = trk[1].p[P_PAN];
+                }
+                eq_play_stop();
+                snprintf(path, sizeof path, "%s/../eq_sounds/life_%s_%03u_cumbia.wav", out_dir, a < 3u ? "mallet" : "perc",
+                         AMT[a]);
+                fw = fopen(path, "wb");
+                if (fw) {
+                    uint32_t d = sizeof wav, h[11] = {0x46464952u, 36u + d, 0x45564157u, 0x20746d66u, 16u,
+                                                      0x00020001u, 44100u, 44100u * 4u, 0x00100004u, 0x61746164u, d};
+                    fwrite(h, 4, 11, fw);
+                    fwrite(wav, 1, d, fw);
+                    fclose(fw);
+                }
+                {
+                    uint32_t ms = (uint32_t)(e2 / (44100u * 6u)), rms = 0;
+                    while ((rms + 1u) * (rms + 1u) <= ms) rms++;
+                    printf("  life %s %3u: pad gain %d..%d%%, track 2 pan %d..%d, peak %d rms %u; pushed %u, thinned %u, "
+                           "answered %u, gave way %u, ghosts %u\n", a < 3u ? "mallet" : "perc  ", AMT[a], gmin * 100 / 32768, gmax * 100 / 32768,
+                           pmin, pmax, pk, rms, eq_lstat[0], eq_lstat[1], eq_lstat[2], eq_lstat[3], eq_lstat[4]);
+                }
+            }
+            eqx.keys = 0;
+            eq_blocks(30000u);
+            printf("  life off again: depth %d, pans", eql.lv);
+            for (t = 0; t < EQ_TRACKS; t++) printf(" %d/%d", trk[t].p[P_PAN], eqs.mix[t][MX_PAN] * 64 / 100);
+            printf("\n");
+            eqx.v[PX_LIFE] = EQX_SET[PX_LIFE].v;
+        }
+        {                                                  /* Life recorded: on at 4, ④ at 6, off at 10; replayed */
+            uint32_t n0, k2, on5, on12;
+            int32_t v7;
+            eqx.clear = 1;
+            eq_blocks(2u);
+            eq_go(EQ_FX);
+            eq_play_start(0, 0, 0, 1);
+            eqx.arm = 1;
+            eq_audio_to(4u);
+            eq_hold(12u, 1);
+            eq_hold(12u, 0);
+            eq_audio_to(6u);
+            eq_turn_host(EN_K4, 15);                       /* 40 -> 70 */
+            eq_audio_to(10u);
+            eq_hold(12u, 1);
+            eq_hold(12u, 0);
+            eqx.arm = 0;
+            n0 = eqx.nev;
+            printf("  life rec: %u events:", n0);
+            for (k2 = 0; k2 < n0; k2++) printf(" %s@%u", eqx_ev[k2].k == XE_ON ? "on" : eqx_ev[k2].k == XE_OFF ? "off" : "val", eqx_ev[k2].t);
+            eqx.v[PX_LIFE] = 40;                            /* (as before the take: the replay sets it) */
+            {
+                uint32_t cap = 400000u;
+                while (eqp.tick >= 10u && --cap) eq_blocks(1u);
+            }
+            eq_audio_to(5u);
+            on5 = eqx_on(PX_LIFE);
+            eq_audio_to(7u);
+            v7 = eqx.v[PX_LIFE];
+            eq_audio_to(12u);
+            on12 = eqx_on(PX_LIFE);
+            printf("; replayed: on at 5 %u, amount at 7 %d, on at 12 %u, latched %u\n", on5, v7, on12,
+                   (eqx.keys >> PX_LIFE) & 1u);
+            eq_play_stop();
+            eqx.clear = 1;
+            eq_blocks(2u);
+            eqx.v[PX_LIFE] = EQX_SET[PX_LIFE].v;
+            eq_go(EQ_SONG);
+        }
         {                                                  /* S spun on the Part screen: no slots eaten */
             uint32_t f0 = eq_free_slots(), f1, f2, n0;
             uint8_t lst[EQ_SEQS];

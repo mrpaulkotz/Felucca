@@ -8,6 +8,7 @@
 
 static void eq_pfx_master(int32_t *l, int32_t *r, int32_t *wet, uint32_t n);   /* eq_pfx.c: the performance effects */
 static void eq_bus_live(void);
+static void eql_track(uint32_t t, int32_t *b, uint32_t n);   /* eq_pfx.c: Life, the tracks moving each other */
 
 static const char *const EQ_TRS[9] = {"1/1", "1/2", "1/4", "1/4T", "1/8", "1/8T", "1/16", "1/16T", "1/32"};
 static const uint8_t EQ_TRB_N[9] = {4, 2, 1, 2, 1, 1, 1, 1, 1}, EQ_TRB_D[9] = {1, 1, 1, 3, 2, 3, 4, 6, 8};   /* beats a cycle */
@@ -350,4 +351,5 @@ static void eq_track_fx(track_t *tr, int32_t *b, uint32_t n)
         eqfx[t].mc.gr16 = 0;
     }
     eq_eq(eqfx[t].bq, eqs.eq[t], b, n);             /* the Mixer's EQ (after its compressor: the page order) */
+    eql_track(t, b, n);                             /* Life (a performance effect): the others move it */
 }

@@ -12,16 +12,21 @@
  * as the prototype's.
  * The chain (eq_fx.c eq_master_fx calls eq_pfx_master, then the Mixer's Master): the dry sound ducked (Wash) and the
  * buses' return -> Wobble -> Radio -> DJ filter -> Tremolo -> ducked with the Freeze loop added -> Tape stop.
- * Tape stop and Freeze share the ring: the last pressed plays. Each stage costs nothing while it is at rest. */
+ * Tape stop and Freeze share the ring: the last pressed plays. Each stage costs nothing while it is at rest.
+ * Life (key 13) is latched, not held: a tap on, a tap off (eq_ui.c), so it can run while you work elsewhere; its
+ * amount (④) and its taps record as the others'. It makes the tracks a little ecosystem: their sounds move each
+ * other (eql_track, on each track before its level, pan and sends) and their steps collide (eq_play.c eq_life_*). */
 
-enum { PX_TAPE, PX_REP, PX_ECHO, PX_WASH, PX_WOB, PX_RADIO, PX_DROP, PX_DJF, PX_TREM, PX_HALF, PX_FRZ, PX_TR, PX_N };
+enum { PX_TAPE, PX_REP, PX_ECHO, PX_WASH, PX_WOB, PX_RADIO, PX_DROP, PX_DJF, PX_TREM, PX_HALF, PX_FRZ, PX_TR, PX_LIFE,
+       PX_N };
 static const char *const EQX_NAME[PX_N] = {"Tape stop", "Beat repeat", "Echo throw", "Wash", "Wobble", "Radio",
-                                           "Drop", "DJ filter", "Tremolo", "Half time", "Freeze", "Transpose"};
+                                           "Drop", "DJ filter", "Tremolo", "Half time", "Freeze", "Transpose", "Life"};
 /* each setting's first value, range and step a click of (1) */
 /* (Drop: its four kinds, a click each) */
 static const struct { int8_t v, lo, hi, st; } EQX_SET[PX_N] = {
     {50, 0, 100, 2}, {50, 0, 100, 2}, {60, 0, 100, 2}, {70, 0, 100, 2}, {50, 0, 100, 2}, {50, 0, 100, 2},
-    {1, 0, 3, 1}, {50, -100, 100, 5}, {50, 0, 100, 2}, {0, 0, 100, 2}, {6, 0, 47, 2}, {5, -12, 12, 1}};
+    {1, 0, 3, 1}, {50, -100, 100, 5}, {50, 0, 100, 2}, {0, 0, 100, 2}, {6, 0, 47, 2}, {5, -12, 12, 1},
+    {40, 0, 100, 2}};
 static const char *const EQX_REP[4] = {"1/2", "1/4", "1/8", "1/16"};
 static const char *const EQX_DROP[4] = {"Kick only", "Perc only", "Melodic only", "No kick or bass"};
 static const char *const EQX_TRN[6] = {"1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32"};
@@ -63,6 +68,7 @@ static uint32_t eqx_half(void)
 static uint32_t eqx_dropk(void) { int32_t v = eqx.v[PX_DROP]; return v > 3 ? eqx_q4(PX_DROP) : (uint32_t)(v < 0 ? 0 : v); }
 static int32_t eqx_drop(void) { return eqx_on(PX_DROP) ? (int32_t)eqx_dropk() : -1; }
 static int32_t eqx_tr(void) { return eqx_on(PX_TR) ? eqx.v[PX_TR] : 0; }
+static int32_t eqx_life(void) { return eqx_on(PX_LIFE) ? eqx.v[PX_LIFE] : 0; }   /* (the steps' collisions: 0 none) */
 /* the step to play at song step `tick` (Beat repeat: the last 1/2 .. 1/16 bar again; L a power of two, so the
  * unsigned difference is right before the anchor too) */
 static uint32_t eqx_at(uint32_t tick)
@@ -107,6 +113,7 @@ static void eqx_val(char *b, uint32_t e)
         eq_dec(b, (uint32_t)(30 + (470 * v + 50) / 100));
         eq_cat(b, " ms", 24);
         return;
+    case PX_LIFE: str_cpy(b, v < 30 ? "Stirring " : v < 60 ? "Alive " : v < 85 ? "Wild " : "Feral ", 24); break;
     default:                                        /* Transpose */
         str_cpy(b, v > 0 ? "+" : v < 0 ? "-" : "", 24);
         eq_dec(t, (uint32_t)(v < 0 ? -v : v));
@@ -468,11 +475,129 @@ static void eqx_trem(int32_t *l, int32_t *r, uint32_t n, int on)
     eqd.tph = ph;
 }
 
+/* Life's sound: each track's level is followed, and the others react to it a block late, by what they are (EQL_W):
+ * the kit presses the Pad, Organ and Voices down (quieter and darker: they breathe with the groove), the Percussion
+ * lifts the Mallet, the Pad lifts the rest a little (a lift: a touch louder, never darker). Busy neighbours push a track
+ * across the stereo field (even tracks one way, odd the other), and each track breathes by itself (a slow drift of
+ * its level). The depth glides to the amount (0.3 s). Past 60 it grows faster, and every 4 bars a different track
+ * leads each one (who moves whom changes). At rest (off, glided out) nothing runs and the pans are put back */
+#define EQL_REF 14000                               /* a track's level that presses fully (a voice is 32768 at most) */
+static const int16_t EQL_W[6][6] = {                /* source kind (row) on target kind, /256; < 0 lifts */
+    /*          kit  mallet organ perc  pad  voices */
+    /* kit */  {0,   110,   220,  70,   256, 200},
+    /* mallet */ {0, 30,    50,   0,    80,  50},
+    /* organ */ {0,  40,    30,   0,    90,  50},
+    /* perc */ {0,   -110,  50,   0,    60,  30},
+    /* pad */  {-30, -50,   -40,  -30,  0,   -50},
+    /* voices */ {0, 30,    30,   0,    50,  0}};
+static const uint16_t EQL_LP[17] = {32768, 27478, 25149, 22567, 19885, 17240, 14738, 12449, 10411, 8634, 7111,
+                                    5824,  4749,  3857,  3124,  2524,  2035};   /* one-pole low-pass, 16 kHz .. 450 Hz */
+static struct {
+    int32_t lv;                                     /* the depth now, Q15 */
+    int32_t env[EQ_TRACKS];                         /* each track's level followed, Q15 of EQL_REF */
+    int32_t g[EQ_TRACKS], y[EQ_TRACKS];             /* its gain now (Q15, 1.0 = 32768), its low-pass's output */
+    int32_t br[EQ_TRACKS], bt[EQ_TRACKS];           /* its breath and where it drifts to, Q15 (-1 .. 1) */
+    int32_t ps[EQ_TRACKS];                          /* the pressure on it, eased in over 10 ms (no click) */
+    int8_t pan[EQ_TRACKS];                          /* its push across the stereo field now (a step a block) */
+    uint32_t bn, rnd;                               /* samples to the next drift; the random numbers */
+    uint8_t moved, seen;                            /* pans moved (to be put back); the tracks heard this block */
+} eql = {.g = {32768, 32768, 32768, 32768}};
+static int32_t eql_fall(int32_t e, uint32_t n) { return e - (int32_t)((int64_t)e * n / (FS * 15 / 100)); }   /* 150 ms */
+/* once a block, after the tracks (eq_pfx_master): the depth glides (0.3 s across), a silent track's level falls (it
+ * was not followed: no sound, no block), the breath drifts on, and at rest the Mixer's pans come back */
+static void eql_block(uint32_t n)
+{
+    int32_t tgt = eqx_on(PX_LIFE) ? eqx.v[PX_LIFE] * 32768 / 100 : 0, st = (int32_t)(32768u * n / (uint32_t)(FS * 3 / 10));
+    uint32_t s;
+    eql.lv = eqx_glide(eql.lv, tgt, st > 0 ? st : 1);
+    for (s = 0; s < EQ_TRACKS; s++)
+        if (!((eql.seen >> s) & 1u))
+            eql.env[s] = eql_fall(eql.env[s], n);
+    eql.seen = 0;
+    if (!eql.lv && eql.moved) {
+        for (s = 0; s < EQ_TRACKS; s++)
+            trk[s].p[P_PAN] = (int16_t)eq_clamp(eqs.mix[s][MX_PAN] * 64 / 100, -64, 63);
+        eql.moved = 0;
+    }
+    if (eql.bn <= n) {                              /* the breath: a new place to drift to, every 0.4 s */
+        eql.bn = (uint32_t)FS * 2u / 5u;
+        for (s = 0; s < EQ_TRACKS; s++) {
+            eql.rnd = eql.rnd * 1664525u + 1013904223u;
+            eql.bt[s] = (int32_t)(eql.rnd >> 16) - 32768;
+        }
+    } else {
+        eql.bn -= n;
+    }
+}
+static void eql_track(uint32_t t, int32_t *b, uint32_t n)
+{
+    int32_t d, p, lv, pk, g0, g1, a, off, base, push;
+    uint32_t s, i, kt = EQ_INST[eqs.instr[t]].kind, lead;
+    if (!eql.lv) {
+        eql.g[t] = 32768;
+        eql.env[t] = eql.ps[t] = eql.pan[t] = 0;
+        return;
+    }
+    pk = eq_peak(b, n) * 32768 / EQL_REF;           /* this track, followed (fast up, 150 ms down) */
+    pk = pk > 32768 ? 32768 : pk;
+    eql.env[t] = pk > eql.env[t] ? pk : eql_fall(eql.env[t], n);
+    eql.seen |= (uint8_t)(1u << t);
+    lv = eql.lv > 19661 ? eql.lv + (eql.lv - 19661) * 3 / 2 : eql.lv;   /* past 60: faster, x 1.6 at 100 */
+    lead = (t + 1u + (eqp.tick / 64u) % 3u) % EQ_TRACKS;   /* who leads this track, these 4 bars */
+    p = 0;
+    push = 0;
+    for (s = 0; s < EQ_TRACKS; s++) {
+        int32_t w;
+        if (s == t || ((eqs.muted >> s) & 1u))
+            continue;
+        w = EQL_W[EQ_INST[eqs.instr[s]].kind][kt];
+        if (s == lead && eql.lv > 19661)
+            w += (eql.lv - 19661) * 256 / 13107;    /* (+1 at 100) */
+        p += w * eql.env[s] >> 8;
+        push += eql.env[s];
+    }
+    p = (int32_t)((int64_t)p * lv >> 15);           /* the pressure (< 0: a lift), Q15 */
+    p = eq_clamp(p, -32768, 32768);
+    {
+        int32_t up = (int32_t)(32768u * n / (uint32_t)(FS / 100));
+        eql.ps[t] = p > eql.ps[t] + up ? eql.ps[t] + up : p;
+        p = eql.ps[t];
+    }
+    eql.br[t] = eqx_glide(eql.br[t], eql.bt[t], (int32_t)n * 2);
+    g1 = p > 0 ? 32768 - (p >> 1) : 32768 + (-p * 11 >> 5);   /* down to 0.5 (-6 dB), up to 1.34 (+2.5 dB) */
+    g1 += (int32_t)((int64_t)eql.br[t] * eql.lv >> 18);   /* the breath: +-1 dB at full depth */
+    g0 = eql.g[t];
+    eql.g[t] = g1;
+    d = p > 0 ? p : 0;                              /* the low-pass: closed as it is pressed */
+    i = (uint32_t)d >> 11;
+    a = EQL_LP[i] + (int32_t)(((int32_t)EQL_LP[i < 16u ? i + 1u : 16u] - EQL_LP[i]) * (d & 2047) >> 11);
+    for (i = 0; i < n; i++) {
+        int32_t x = b[i], g = g0 + (g1 - g0) * (int32_t)(i + 1u) / (int32_t)n;
+        if (a < 32768) {
+            eql.y[t] += (int32_t)((int64_t)(x - eql.y[t]) * a >> 15);
+            x = eql.y[t];
+        } else {
+            eql.y[t] = x;
+        }
+        b[i] = eqx_mul(x, g);
+    }
+    base = eq_clamp(eqs.mix[t][MX_PAN] * 64 / 100, -64, 63);   /* the stereo: pushed away by busy neighbours */
+    push = push > 32768 ? 32768 : push;
+    off = (int32_t)((int64_t)push * lv >> 15) * 40 >> 15;      /* up to 40 of 64 (60 past 60) */
+    if (((t + eqp.tick / 64u) & 1u))
+        off = -off;
+    eql.pan[t] = (int8_t)(eql.pan[t] + (off > eql.pan[t]) - (off < eql.pan[t]));   /* (a step a block: 1.4 k a second) */
+    trk[t].p[P_PAN] = (int16_t)eq_clamp(base + eql.pan[t], -64, 63);
+    eql.moved = 1;
+}
+
 /* the master (eq_fx.c eq_master_fx): l / r the dry mix, wet the buses' return (summed in here: 0 after) */
 static void eq_pfx_master(int32_t *l, int32_t *r, int32_t *wet, uint32_t n)
 {
     uint32_t h = eqx.held, i;
-    int32_t t = (h >> PX_WASH) & 1u ? 32768 - 24576 * eqx.v[PX_WASH] / 100 : 32768;   /* Wash: 1 - 0.75 x Size */
+    int32_t t;
+    eql_block(n);                                   /* Life: once a block */
+    t = (h >> PX_WASH) & 1u ? 32768 - 24576 * eqx.v[PX_WASH] / 100 : 32768;   /* Wash: 1 - 0.75 x Size */
     for (i = 0; i < n; i++) {
         eqd.wd = eqx_glide(eqd.wd, t, XG30);
         if (eqd.wd != 32768) {

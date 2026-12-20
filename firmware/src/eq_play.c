@@ -24,6 +24,7 @@ static uint32_t eqx_at(uint32_t tick);
 static uint32_t eqx_half(void);
 static int32_t eqx_drop(void);
 static int32_t eqx_tr(void);
+static int32_t eqx_life(void);
 /* none, Ghost, Neutral, Accent. On our instruments (eq_eng.c's curve) Ghost is about 12 dB under Neutral and Accent
  * 6 dB over it (they were 50, 85, 120: -7 and +4.5 dB) */
 static const uint8_t EQ_VEL[4] = {0, 30, 78, 127};
@@ -55,6 +56,7 @@ typedef struct { uint32_t due, len; uint8_t note, vel; int8_t pit; uint8_t rsv; 
 static eq_ev_t eq_ev[EQ_TRACKS][EQ_NEV] __attribute__((section(".pool")));
 static uint8_t eq_nev[EQ_TRACKS];
 static int8_t eq_rpit;                                      /* the pitch of the hits eq_roll makes (drums; 0 notes) */
+static uint32_t eq_rdly;                                    /* samples later the hits eq_roll makes (Life's push) */
 
 static struct {
     volatile uint8_t run;                                   /* playing (song.playing with it) */
@@ -138,6 +140,7 @@ static void eq_hit(uint32_t t, uint32_t note, uint32_t vel, uint32_t len, int32_
 }
 static void eq_at(uint32_t t, uint32_t due, uint32_t note, uint32_t vel, uint32_t len)   /* a hit, now or later */
 {
+    due += eq_rdly;
     if (!due) {
         eq_hit(t, note, vel, len, eq_rpit);
     } else if (eq_nev[t] < EQ_NEV) {
@@ -212,12 +215,73 @@ static uint32_t eq_play_where(uint32_t tick, uint32_t *local)
     return eqs.block[0];
 }
 
+/* Life's collisions (a performance effect; c its amount 1..100): the steps that land together, or just after one
+ * another, react. A melodic note on the kick is pushed late (8 .. 38 ms: it makes room); the Pad drops its chord's
+ * top note when the Organ plays with it; a melodic track, silent, sometimes answers the note another just played
+ * (its pitch, near its own, a ghost); the Percussion's accent gives way (a level down) to another's on the same step;
+ * the kit and the Percussion answer each other's accent with a ghost (the hat, the shaker) on an empty step after it.
+ * Chances grow with c; at 0 the steps play as written */
+static uint32_t eq_lrnd = 0x1234567u;
+static uint8_t eq_lnote[EQ_TRACKS];                         /* each track's last note (melodic), */
+static uint32_t eq_ltick[EQ_TRACKS];                        /* .. at song step + 1 (0: none) */
+static uint16_t eq_lstat[5];                                /* what Life did (the host checks): pushed, thinned,
+                                                             * answered, gave way, ghosts */
+static int eq_lchance(int32_t c, uint32_t pct)              /* true c x pct / 100 % of the time */
+{
+    eq_lrnd = eq_lrnd * 1664525u + 1013904223u;
+    return (eq_lrnd >> 16) % 100u < (uint32_t)c * pct / 100u;
+}
+/* what track u plays at its step of part p's step `local` (or the one before: back 1): its loudest level 0..3; *kick:
+ * the kit's kick there (lane 1). A muted track plays nothing */
+static uint32_t eq_life_lv(uint32_t u, uint32_t p, uint32_t local, uint32_t back, uint32_t *kick)
+{
+    uint32_t slot = eqs.pseq[p][u], in = eqs.instr[u], l, lv = 0, i;
+    const eq_seqh_t *h = &eq_seqh[slot];
+    const eq_step_t *s;
+    if (kick)
+        *kick = 0;
+    if (h->track == EQ_FREE || !h->len || ((eqs.muted >> u) & 1u) || local < back)
+        return 0;
+    i = (local - back) % h->len;
+    s = &eq_steps[slot][i];
+    if (eq_inst_melodic(in))
+        return s->m.note > EQ_TIE ? (s->m.lv & 3u ? s->m.lv & 3u : 2u) : 0u;
+    for (l = 0; l < EQ_INST[in].nlane; l++)
+        lv = EQ_LV(s->lane[l]) > lv ? EQ_LV(s->lane[l]) : lv;
+    if (kick && EQ_INST[in].kind == K_DRUM)
+        *kick = EQ_LV(s->lane[0]);
+    return lv;
+}
+/* the others at this step: the loudest level, the kick, an Organ playing, the loudest level a step back of the
+ * drum-like ones (kit or Percussion, not t) */
+static void eq_life_scan(uint32_t t, uint32_t p, uint32_t local, uint32_t *lv, uint32_t *kick, uint32_t *organ,
+                         uint32_t *drum_prev)
+{
+    uint32_t u, k, v;
+    *lv = *kick = *organ = *drum_prev = 0;
+    for (u = 0; u < EQ_TRACKS; u++) {
+        uint32_t kind = EQ_INST[eqs.instr[u]].kind;
+        if (u == t)
+            continue;
+        v = eq_life_lv(u, p, local, 0, &k);
+        *lv = v > *lv ? v : *lv;
+        *kick = k > *kick ? k : *kick;
+        *organ |= kind == K_ORGAN && v;
+        if (kind == K_DRUM || kind == K_PERC) {
+            v = eq_life_lv(u, p, local, 1u, 0);
+            *drum_prev = v > *drum_prev ? v : *drum_prev;
+        }
+    }
+}
+
 /* track t's step: when it is due (its swing delays the odd steps), it plays. Drop (a performance effect) keeps only
  * 0 the kit, its kick; 1 the percussion; 2 the melodic tracks; 3 all but the kick and the organ (the bass) */
 static void eq_play_track(uint32_t t, uint32_t p, uint32_t local, uint32_t step)
 {
-    uint32_t slot = eqs.pseq[p][t], in = eqs.instr[t], i, l, sw, kind = EQ_INST[in].kind, sk;
-    int32_t drop = eqx_drop();
+    uint32_t slot = eqs.pseq[p][t], in = eqs.instr[t], i, l, sw, kind = EQ_INST[in].kind, sk, hit = 0;
+    uint32_t olv = 0, okick = 0, oorg = 0, oprev = 0;
+    uint8_t ch[6];
+    int32_t drop = eqx_drop(), life;
     const eq_seqh_t *h = &eq_seqh[slot];
     const eq_step_t *s;
     if (h->track == EQ_FREE || !h->len)
@@ -234,14 +298,42 @@ static void eq_play_track(uint32_t t, uint32_t p, uint32_t local, uint32_t step)
         return;
     s = &eq_steps[slot][i];
     sk = ((eqr.skip >> t) & 1u) && eqr.skip_at[t] == eqp.tick ? eqr.skipl[t] : 0u;   /* (recorded live: heard) */
+    life = eqx_life();
+    if (life)
+        eq_life_scan(t, p, local, &olv, &okick, &oorg, &oprev);
     if (eq_inst_melodic(in)) {
-        if (s->m.note <= EQ_TIE || sk)
-            return;                                         /* empty, or a tie: the note before goes on */
-        uint8_t ch[6];
+        if (s->m.note <= EQ_TIE || sk) {                    /* empty, or a tie: the note before goes on */
+            uint32_t u;
+            if (!life || s->m.note == EQ_TIE || sk || eqp.nn[t] || !eq_lchance(life, 25u))
+                return;
+            for (u = 0; u < EQ_TRACKS; u++)                 /* Life: silent, it answers a note 1 or 2 steps back */
+                if (u != t && eq_ltick[u] && eq_ltick[u] <= eqp.tick && eqp.tick - eq_ltick[u] <= 1u &&
+                    eq_inst_melodic(eqs.instr[u]) && !((eqs.muted >> u) & 1u))
+                    break;
+            if (u == EQ_TRACKS)
+                return;
+            {
+                int32_t near = eq_ltick[t] ? eq_lnote[t] : 60, nt = eq_lnote[u];
+                while (nt - near > 6)
+                    nt -= 12;
+                while (near - nt > 6)
+                    nt += 12;
+                ch[0] = (uint8_t)eq_clamp(nt, 24, 108);
+                eq_roll(t, ch, 1u, EQ_VEL[1], 0u, 2u, step, step);
+                eq_lstat[2]++;
+            }
+            return;
+        }
         uint32_t nn = eq_chord_notes(ch, s->m.chord, s->m.note, s->m.civ, p, t), k;
         int32_t tr = eqx_tr();                              /* Transpose */
         for (k = 0; tr && k < nn; k++)
             ch[k] = (uint8_t)eq_clamp(ch[k] + tr, 24, 108);
+        if (life && kind == K_PAD && oorg && nn > 2u && eq_lchance(life, 60u))
+            nn--, eq_lstat[1]++;                            /* Life: crowded by the Organ, the chord's top note goes */
+        if (life && okick && eq_lchance(life, 70u))         /* Life: on the kick, pushed late */
+            eq_rdly = (uint32_t)FS / 1000u * (8u + 30u * (uint32_t)life / 100u), eq_lstat[0]++;
+        eq_lnote[t] = ch[0];
+        eq_ltick[t] = eqp.tick + 1u;
         eq_rel(t);
         {
             uint32_t hold = eq_hold_len(&eq_steps[slot][0], i, h->len) * step - step / 8u;
@@ -250,15 +342,23 @@ static void eq_play_track(uint32_t t, uint32_t p, uint32_t local, uint32_t step)
             eq_roll(t, ch, nn, EQ_VEL[s->m.lv & 3u] ? EQ_VEL[s->m.lv & 3u] : EQ_VEL[2], s->m.roll, s->m.rt, step,
                     hold);
         }
+        eq_rdly = 0;
         return;
     }
     for (l = 0; l < EQ_INST[in].nlane; l++)
         if (EQ_LV(s->lane[l]) && !((sk >> l) & 1u) && !(kind == K_DRUM && ((drop == 0 && l) || (drop == 3 && !l)))) {
+            uint32_t lv = EQ_LV(s->lane[l]);
+            if (life && kind == K_PERC && lv == 3u && olv == 3u && eq_lchance(life, 60u))
+                lv = 2u, eq_lstat[3]++;                     /* Life: its accent gives way to another's */
             eq_rpit = (int8_t)EQ_PIT(s->lane[l]);          /* (its pitch) */
-            eq_roll(t, &EQ_LANE_NOTE[in][l], 1u, EQ_VEL[EQ_LV(s->lane[l])], EQ_ROLL(s->lane[l]), EQ_RT(s->lane[l]),
-                    step, step / 2u);
+            eq_roll(t, &EQ_LANE_NOTE[in][l], 1u, EQ_VEL[lv], EQ_ROLL(s->lane[l]), EQ_RT(s->lane[l]), step, step / 2u);
             eq_rpit = 0;
+            hit = 1;
         }
+    if (life && !hit && oprev == 3u && EQ_INST[in].nlane > 3u && eq_lchance(life, 35u)) {
+        eq_roll(t, &EQ_LANE_NOTE[in][3], 1u, EQ_VEL[1], 0u, 2u, step, step / 2u);   /* Life: a ghost answers an accent */
+        eq_lstat[4]++;
+    }
 }
 
 static void eq_play_end(void)                               /* (IRQ off, or the ISR) */
@@ -464,6 +564,7 @@ static void eq_play_begin(int solo, uint32_t part, uint32_t from, int loop)
     eqr.newstep = 1;
     eqr.skip = 0;
     eqr.held = 0;
+    memset(eq_ltick, 0, sizeof eq_ltick);                   /* (Life: no note just played) */
     if (!solo)
         eqx_sync(from);                                     /* the recording's effects as they are there */
     eqp.run = 1;
