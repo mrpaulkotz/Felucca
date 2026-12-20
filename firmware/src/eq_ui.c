@@ -73,6 +73,7 @@ static const uint8_t EQ_ENVP[4] = {P_ATK, P_DEC, P_REL, P_SUS};   /* the Instrum
  *   stays), Reset track (as in a new song: its sequences in every part empty, 16 steps 4/4, its instrument, variation,
  *   envelope and effect pages; its Mixer channel and mute stay)
  * - the FX screen: Clear performance FX */
+enum { KA_COPY, KA_LINK, KA_UNLINK };                       /* Copy or link: what */
 enum { CL_SEQ, CL_TRACK, CL_PART, CL_SONG, CL_DEL_SONG, CL_DEL_PART, CL_PFX, CL_N };
 enum { PK_ADD, PK_CHANGE, PK_NEW };                        /* the lists (the prototype's openPick modes) */
 #define IT_NEWPART 0x80u                                   /* list items: New part, Blank part, Part L, Copy Part L, */
@@ -122,7 +123,8 @@ static struct {
     uint8_t cshown;                  /* the count-in as drawn */
     uint32_t seq_t0;                 /* SEQ down since (the Part screen: held 0.6 s, Copy sequence) */
     uint8_t seq_long;
-    uint8_t kn, ksel, kitem[EQ_PARTS];   /* Copy sequence: the parts it can go to, the one picked */
+    uint8_t kn, ksel, kitem[EQ_PARTS];   /* Copy or link: the parts it can go to, the one picked */
+    uint8_t kstep, kan, kasel, kact[3];  /* .. 0 choosing what (kact: KA_*), 1 the part */
     uint8_t oct_hold, oct_used;      /* OCT+ down on the Song screen (it acts when let go); ④ turned meanwhile (the
                                       * block moved: no OCT+ of its own) */
     char msg[24];
@@ -375,20 +377,83 @@ static void eq_block_move(int32_t d)
     eq.pend = 0;
 }
 
-/* SEQ held on the Part screen: Copy sequence, the selected track's to another part (④ picks it) */
+/* the other parts made that play part p's sequence on track t (linked to it), as a bit per part */
+static uint32_t eq_links(uint32_t p, uint32_t t)
+{
+    uint32_t q, m = 0;
+    for (q = 0; q < EQ_PARTS; q++)
+        if (q != p && ((eqs.used >> q) & 1u) && eqs.pseq[q][t] == eqs.pseq[p][t])
+            m |= 1u << q;
+    return m;
+}
+/* SEQ held on the Part screen: Copy or link, the selected track's sequence. First what (④): Copy to a part, Link to a
+ * part, and Unlink when it's linked; then the part (④) */
 static void eq_copy_open(void)
 {
-    uint32_t p;
-    eq.kn = 0;
+    uint32_t p, n = 0;
     for (p = 0; p < EQ_PARTS; p++)
-        if (p != eq.part && ((eqs.used >> p) & 1u))
-            eq.kitem[eq.kn++] = (uint8_t)p;
-    if (!eq.kn) {
+        n += p != eq.part && ((eqs.used >> p) & 1u);
+    eq.kan = 0;
+    if (n) {
+        eq.kact[eq.kan++] = KA_COPY;
+        eq.kact[eq.kan++] = KA_LINK;
+    }
+    if (eq_links(eq.part, eq.row))
+        eq.kact[eq.kan++] = KA_UNLINK;
+    if (!eq.kan) {
         eq_message("No other part");
         return;
     }
-    eq.ksel = 0;
+    eq.kasel = 0;
+    eq.kstep = 0;
     eq_go(EQ_COPY);
+}
+/* .. OCT+ on what: Unlink is done; Copy and Link go on to the parts (Link: those not linked already) */
+static void eq_copy_what(void)
+{
+    uint32_t a = eq.kact[eq.kasel < eq.kan ? eq.kasel : 0u], p, ln = eq_links(eq.part, eq.row);
+    if (a == KA_UNLINK) {                                  /* this part gets its own copy; the others keep theirs */
+        int s;
+        eq_seq_gc();
+        s = eq_seq_new(eq.row, (int)eqs.pseq[eq.part][eq.row]);
+        if (s < 0) {
+            eq_message(eq_free_slots() ? "16 sequences a track" : "32 sequences a song");
+            return;
+        }
+        fm1_irq_off();
+        eqs.pseq[eq.part][eq.row] = (uint8_t)s;
+        fm1_irq_on();
+        eq_go(EQ_PART);
+        eq_message("Unlinked");
+        return;
+    }
+    eq.kn = 0;
+    for (p = 0; p < EQ_PARTS; p++)
+        if (p != eq.part && ((eqs.used >> p) & 1u) && !(a == KA_LINK && ((ln >> p) & 1u)))
+            eq.kitem[eq.kn++] = (uint8_t)p;
+    if (!eq.kn) {
+        eq_message("Linked to every part");
+        return;
+    }
+    eq.ksel = 0;
+    eq.kstep = 1;
+}
+/* .. Link, OCT+ on part q: q plays this part's sequence from now on (one sequence, edited from either). The one q
+ * played is let go, unless another part plays it too */
+static void eq_link_do(uint32_t q)
+{
+    uint32_t t = eq.row, old = eqs.pseq[q][t], p, kept = 0;
+    char m[24];
+    fm1_irq_off();
+    eqs.pseq[q][t] = eqs.pseq[eq.part][t];
+    for (p = 0; p < EQ_PARTS; p++)
+        kept |= ((eqs.used >> p) & 1u) && eqs.pseq[p][t] == old;
+    if (!kept)
+        eq_seqh[old].track = EQ_FREE;
+    fm1_irq_on();
+    str_cpy(m, "Linked to Part A", sizeof m);
+    m[15] = (char)('A' + q);
+    eq_message(m);
 }
 /* .. OCT+: track eq.row's sequence in part eq.part copied into part q's. Its own sequence there is overwritten; one
  * another part plays too is left to it, and part q gets a new copy */
@@ -802,9 +867,11 @@ static void eq_turn(uint32_t k, int32_t d)                 /* k: 1..4 the knobs,
         if (k == 7u || k == 4u)                            /* S or ④: what */
             eq.csel = (uint8_t)eq_clamp((int32_t)eq.csel + d, 0, (int32_t)eq.cn - 1);
         break;
-    case EQ_COPY:                                          /* ④: the part */
-        if (k == 4)
+    case EQ_COPY:                                          /* ④: what, then the part */
+        if (k == 4 && eq.kstep)
             eq.ksel = (uint8_t)eq_clamp((int32_t)eq.ksel + d, 0, (int32_t)eq.kn - 1);
+        else if (k == 4)
+            eq.kasel = (uint8_t)eq_clamp((int32_t)eq.kasel + d, 0, (int32_t)eq.kan - 1);
         break;
     case EQ_PICK:                                          /* ④: the item (a preview: the new one's, if a seed) */
         if (k == 4) {
@@ -993,8 +1060,15 @@ static void eq_into(void)                                  /* OCT+ */
     case EQ_SONGS: eq_songs_load(); break;
     case EQ_PICK: eq_pick_act(); break;
     case EQ_COPY:
+        if (!eq.kstep) {
+            eq_copy_what();
+            break;
+        }
         eq_go(EQ_PART);
-        eq_copy_do(eq.kitem[eq.ksel < eq.kn ? eq.ksel : 0u]);
+        if (eq.kact[eq.kasel] == KA_LINK)
+            eq_link_do(eq.kitem[eq.ksel < eq.kn ? eq.ksel : 0u]);
+        else
+            eq_copy_do(eq.kitem[eq.ksel < eq.kn ? eq.ksel : 0u]);
         break;
     case EQ_SONG:
         if (eq_confirm_pend())
@@ -1063,7 +1137,10 @@ static void eq_back(void)                                  /* OCT- */
     case EQ_FX: eq_go(eq.fxprev); break;
     case EQ_CONFIRM: eq_go(eq.cprev); break;
     case EQ_SONGS: eq_go(eq.sprev); break;
-    case EQ_COPY: eq_go(EQ_PART); break;
+    case EQ_COPY:                                          /* (from the part: back to what) */
+        if (eq.kstep) eq.kstep = 0;
+        else eq_go(EQ_PART);
+        break;
     default: eq.pend = 0;
     }
 }
@@ -1558,7 +1635,7 @@ static const char *eq_label(char k)                        /* the control's labe
     case EQ_PICK:
         return k == '4' ? "Choose" : 0;
     case EQ_COPY:
-        return k == '4' ? "To part" : 0;
+        return k == '4' ? (eq.kstep ? "To part" : "Choose") : 0;
     case EQ_PART:
         return k == '3' ? "Bars" : k == '4' ? "Track" : 0;
     case EQ_FX:
@@ -1809,6 +1886,13 @@ static void eq_times(char *b, uint32_t part_steps, uint32_t len)
     }
 }
 
+static void eq_link_icon(int32_t x, int32_t y, uint16_t c)    /* two links of a chain, 16 x 7 from x, y */
+{
+    cv_frame(x, y, 10, 7, c);
+    cv_frame(x + 6, y, 10, 7, c);
+    cv_frame(x + 1, y + 1, 8, 5, c);                       /* (2 px thick) */
+    cv_frame(x + 7, y + 1, 8, 5, c);
+}
 static void eq_draw_part(void)
 {
     char b[24], t[8];
@@ -1827,9 +1911,13 @@ static void eq_draw_part(void)
         eq_cat(b, " ", sizeof b);
         eq_cat(b, EQ_INST[eqs.instr[r]].name, sizeof b);
         eq_text(15, y, &AF_EQB, b, c, 0);
-        eq_text(122, y, &AF_EQB, EQ_SIGS[h->sig], c, 0);
+        if (eq_links(eq.part, r)) {                        /* linked: another part plays this sequence */
+            int32_t lx = 15 + (int32_t)text_w(&AF_EQB, b) + 5;
+            eq_link_icon(lx < 108 ? lx : 108, y + 5, c);   /* (after "4 Percussion" too, short of the signature) */
+        }
+        eq_text(127, y, &AF_EQB, EQ_SIGS[h->sig], c, 0);
         eq_dec(t, h->len);
-        eq_text(179, y, &AF_EQB, t, c, 2);
+        eq_text(183, y, &AF_EQB, t, c, 2);
         eq_times(b, eq_ptk(eq.part), h->len);
         eq_text(220, y + 2, &AF_EQK, b, (eqs.muted >> r) & 1u ? c : EQ_GREY, 2);
     }
@@ -1910,6 +1998,8 @@ static void eq_draw_seq(void)
         eq_dec(t, eq.row + 1u);
         eq_cat(b, t, sizeof b);
         eq_title_w(b, 188 - (int32_t)text_w(&AF_EQB, EQ_TPN[eq.tp]));
+        if (!eq.msg_t && eq_links(eq.part, eq.row))        /* linked: edits here change the other parts too */
+            eq_link_icon(10 + (int32_t)text_w(&AF_EQT, b) + 8, 39, EQ_W);
     }
     eq_lt('S', EQ_TPN[eq.tp], 208, 33, 2);                /* S the page, top right */
     eq_badge(212, 36, "S");
@@ -2344,15 +2434,48 @@ static void eq_draw_songs(void)
     eq_text(227, 205, &AF_EQK, "Save: into it", EQ_W, 2);
 }
 
-/* Copy sequence: from the part and track on screen, to the part ④ picks (the parts there are, the current one left
- * out) */
+/* Copy or link: from the part and track on screen. First what, then the part ④ picks (the parts there are, the
+ * current one left out; for Link, those linked already too) */
 static void eq_draw_copy(void)
 {
     static const int16_t Y[3] = {104, 138, 172};
-    char b[32], t[4];
-    uint32_t k, top = eq.ksel > 2u ? eq.ksel - 2u : 0u;
+    static const char *const ACT[3] = {"Copy to a part", "Link to a part", "Unlink"};
+    char b[48], t[4];
+    uint32_t k, top = eq.ksel > 2u ? eq.ksel - 2u : 0u, a = eq.kact[eq.kasel < eq.kan ? eq.kasel : 0u];
     eq_bar();
-    eq_title("Copy sequence");
+    if (!eq.kstep) {
+        uint32_t ln = eq_links(eq.part, eq.row), p;
+        eq_title("Copy or link");
+        str_cpy(b, "Track ", sizeof b);
+        eq_dec(t, eq.row + 1u);
+        eq_cat(b, t, sizeof b);
+        eq_cat(b, " of Part ", sizeof b);
+        t[0] = (char)('A' + eq.part);
+        t[1] = 0;
+        eq_cat(b, t, sizeof b);
+        if (ln) {                                          /* "linked with C, E" */
+            eq_cat(b, ", linked with ", sizeof b);
+            for (p = 0, k = 0; p < EQ_PARTS; p++)
+                if ((ln >> p) & 1u) {
+                    if (k++)
+                        eq_cat(b, " ", sizeof b);
+                    t[0] = (char)('A' + p);
+                    eq_cat(b, t, sizeof b);
+                }
+        }
+        eq_text(13, 64, &AF_EQK, b, EQ_GREY, 0);
+        for (k = 0; k < eq.kan; k++) {
+            if (k == eq.kasel)
+                eq_frame(6, Y[k] - 7, 223, 30, 3, 2, EQ_W, EQ_BG, EQ_BG);
+            eq_text(15, Y[k] - 2, &AF_EQB, ACT[eq.kact[k]], EQ_W, 0);
+        }
+        eq_text(13, 205, &AF_EQK, a == KA_UNLINK ? "Oct + Unlink   Oct - Cancel" : "Oct + Next   Oct - Cancel",
+                EQ_W, 0);
+        eq_lt('4', a == KA_UNLINK ? "Unlink" : a == KA_LINK ? "Link" : "Copy", 213, 212, 2);
+        eq_badge(218, 215, "4");
+        return;
+    }
+    eq_title(a == KA_LINK ? "Link sequence" : "Copy sequence");
     str_cpy(b, "Track ", sizeof b);
     eq_dec(t, eq.row + 1u);
     eq_cat(b, t, sizeof b);
@@ -2369,7 +2492,7 @@ static void eq_draw_copy(void)
             eq_frame(6, Y[k] - 7, 223, 30, 3, 2, EQ_W, EQ_BG, EQ_BG);
         eq_text(15, Y[k] - 2, &AF_EQB, b, EQ_W, 0);
     }
-    eq_text(13, 205, &AF_EQK, "Oct + Copy   Oct - Cancel", EQ_W, 0);
+    eq_text(13, 205, &AF_EQK, a == KA_LINK ? "Oct + Link   Oct - Back" : "Oct + Copy   Oct - Back", EQ_W, 0);
     str_cpy(b, "Part A", sizeof b);
     b[5] = (char)('A' + eq.kitem[eq.ksel < eq.kn ? eq.ksel : 0u]);
     eq_lt('4', b, 213, 212, 2);

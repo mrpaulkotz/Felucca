@@ -312,6 +312,8 @@ int main(int argc, char **argv)
         for (k = 0; k < 50u; k++) eq_frame_host();
         fm1_in.buttons &= ~(1u << panel.btn[B_SEQ]);
         eq_frame_host();
+        eq_shot("22_copy_or_link");
+        eq_tap(B_OCTUP);                                   /* Copy to a part */
         eq_turn_host(EN_K4, 1);
         eq_shot("22a_copy_seq");
         eq_tap(B_OCTUP);
@@ -1386,6 +1388,58 @@ int main(int argc, char **argv)
             for (k = 0; k < n16; k++) eq_seqh[s16[k]].track = EQ_FREE;
             printf("  after: used %02x (was %02x), free slots %u\n", eqs.used, used0, eq_free_slots());
             eq.pend = 0;
+        }
+        {                                                  /* Link: track 2 of A into B, one sequence for both */
+            uint32_t f0, f1, bwas = eqs.pseq[1][1], ln;
+            eq.part = 0;
+            eq.row = 1;
+            eq_go(EQ_PART);
+            f0 = eq_free_slots();
+            fm1_in.buttons |= 1u << panel.btn[B_SEQ];
+            for (k = 0; k < 50u; k++) eq_frame_host();
+            fm1_in.buttons &= ~(1u << panel.btn[B_SEQ]);
+            eq_frame_host();
+            eq_turn_host(EN_K4, 1);                        /* Link to a part */
+            eq_tap(B_OCTUP);
+            eq.msg_t = 0;
+            eq_shot("61_link_to");
+            printf("  link: step %u, parts offered %u, first %c\n", eq.kstep, eq.kn, 'A' + eq.kitem[0]);
+            eq_tap(B_OCTUP);                               /* Part B */
+            ln = eq_links(0, 1);
+            f1 = eq_free_slots();
+            printf("  linked A>B track 2: links %02x, same slot %u, B's old slot %s, free slots %u -> %u, \"%s\"\n", ln,
+                   eqs.pseq[0][1] == eqs.pseq[1][1], eq_seqh[bwas].track == EQ_FREE ? "freed" : "kept", f0, f1, eq.msg);
+            eq.msg_t = 0;
+            eq_shot("62_part_linked");
+            printf("  name widths: \"4 Percussion\" %u, \"4 Felt kit\" %u, \"4 Voices\" %u (the icon ends 22 px later; 4/4 at 122)\n",
+                   text_w(&AF_EQB, "4 Percussion"), text_w(&AF_EQB, "4 Felt kit"), text_w(&AF_EQB, "4 Voices"));
+            {                                              /* (Percussion on track 2 for a look: the longest name) */
+                uint8_t was = eqs.instr[1];
+                eqs.instr[1] = 3;
+                eq.dirty = 1;
+                eq_frame_host();
+                eq_shot("62b_part_linked_perc");
+                eqs.instr[1] = was;
+                eq.dirty = 1;
+            }
+            eq_steps[eqs.pseq[0][1]][5].m.note = 70;       /* an edit in A shows in B */
+            printf("  edit in A, B's step 6: %u\n", eq_steps[eqs.pseq[1][1]][5].m.note);
+            eq_tap(B_OCTUP);                               /* the track page: the link marked */
+            eq.msg_t = 0;
+            eq_shot("63_seq_linked");
+            eq_tap(B_OCTDN);
+            fm1_in.buttons |= 1u << panel.btn[B_SEQ];      /* again: Unlink is offered */
+            for (k = 0; k < 50u; k++) eq_frame_host();
+            fm1_in.buttons &= ~(1u << panel.btn[B_SEQ]);
+            eq_frame_host();
+            eq.msg_t = 0;
+            eq_shot("64_copy_link_unlink");
+            printf("  linked, what is offered: %u (%s)\n", eq.kan, eq.kact[eq.kan - 1u] == KA_UNLINK ? "last Unlink" : "no Unlink");
+            eq_turn_host(EN_K4, 2);
+            eq_tap(B_OCTUP);
+            printf("  unlinked: links %02x, A's step 6 %u, B's %u, free slots %u, scr %u \"%s\"\n", eq_links(0, 1),
+                   eq_steps[eqs.pseq[0][1]][5].m.note, eq_steps[eqs.pseq[1][1]][5].m.note, eq_free_slots(), eq.scr, eq.msg);
+            eq_go(EQ_SONG);
         }
         {                                                  /* S spun on the Part screen: no slots eaten */
             uint32_t f0 = eq_free_slots(), f1, f2, n0;
