@@ -240,6 +240,19 @@ static uint32_t delay_samples(void)
     return s < 16u ? 16u : s >= DLY_LEN ? DLY_LEN - 1u : s;
 }
 
+/* EQUATOR: the reverbs' 16-bit lines ran at about 1/200 of their range in a mix (their rounding was heard as hiss);
+ * the send goes in 2^REV_HEAD hotter (after mulq15: no overflow) and the output comes out as much lower: the same
+ * level, that much less hiss. 2 bits (12 dB) for ROOM and HALL, 3 for SPRING: their lines then peak near half their
+ * range at the Mixer's sends 100 in a full mix (EQ_REV=1 eq_render) */
+#ifdef EQUATOR
+#define REV_HEAD_ROOM 2
+#define REV_HEAD_SPRING 3
+#define REV_HEAD_HALL 2
+#else
+#define REV_HEAD_ROOM 0
+#define REV_HEAD_SPRING 0
+#define REV_HEAD_HALL 0
+#endif
 /* ROOM (G_RTYPE 0): 4 damped combs + 2 allpasses (Freeverb-like, mono), added to out */
 static __attribute__((noinline)) void rev_room(const int32_t *rev_in, int32_t *out, uint32_t n)
 {
@@ -248,7 +261,7 @@ static __attribute__((noinline)) void rev_room(const int32_t *rev_in, int32_t *o
     for (i = 0; i < n; i++) {
         int32_t a = 0;
         int16_t *c = rev_comb;
-        int32_t in = mulq15(rev_in[i], 2580);           /* 1/8 at -4 dB: level as before the allpass fix */
+        int32_t in = mulq15(rev_in[i], 2580) << REV_HEAD_ROOM;   /* 1/8 at -4 dB: level as before the allpass fix */
         for (k = 0; k < 4u; k++) {
             int32_t o = c[fx.comb_i[k]];
             fx.comb_lp[k] = o + mulq15(fx.comb_lp[k] - o, 32767 - damp);
@@ -268,7 +281,7 @@ static __attribute__((noinline)) void rev_room(const int32_t *rev_in, int32_t *o
                 fx.ap_i[k] = 0;
             c += REV_AP[k];
         }
-        out[i] += a;
+        out[i] += a >> REV_HEAD_ROOM;
     }
 }
 
@@ -292,7 +305,7 @@ static __attribute__((noinline)) void rev_spring(const int32_t *rev_in, int32_t 
     L3 = (L * 3) >> 2;
     for (i = 0; i < n; i++) {
         uint32_t wp = fx.sp_w, j = (wp & 3u) * (SP_N + 1u);
-        int32_t x = mulq15(rev_in[i], 2580), r = ln[(wp - (uint32_t)L) & SP_MASK], p, o;
+        int32_t x = clamp(mulq15(rev_in[i], 2580), -32768, 32767) << REV_HEAD_SPRING, r = ln[(wp - (uint32_t)L) & SP_MASK], p, o;
         int32_t t0 = ln[(wp - (uint32_t)L2) & SP_MASK], t1 = ln[(wp - (uint32_t)L2 - 1u) & SP_MASK];
         fx.sp_lp += mulq15(r - fx.sp_lp, kl);
         o = fx.sp_lp * g;
@@ -312,7 +325,7 @@ static __attribute__((noinline)) void rev_spring(const int32_t *rev_in, int32_t 
         }
         ln[wp & SP_MASK] = (int16_t)clamp(x, -32768, 32767);
         fx.sp_w = (uint16_t)(wp + 1u);
-        out[i] += (t0 + (((t1 - t0) * f) >> 8)) * 4 + ln[(wp - (uint32_t)L3) & SP_MASK] * 2;
+        out[i] += ((t0 + (((t1 - t0) * f) >> 8)) * 4 + ln[(wp - (uint32_t)L3) & SP_MASK] * 2) >> REV_HEAD_SPRING;
     }
 }
 
@@ -413,7 +426,7 @@ static __attribute__((noinline)) void rev_hall(const int32_t *rev_in, int32_t *o
     for (i = 0; i < HL_NC; i++) {
         int32_t x = (xp + 2 * rev_in[2u * i] + rev_in[2u * i + 1u]) >> 2, v;   /* every other sample, 1 2 1 */
         xp = rev_in[2u * i + 1u];
-        x = mulq15(clamp(x, -262143, 262143), 2580);    /* (ROOM's level) */
+        x = mulq15(clamp(x, -262143, 262143), 2580) << REV_HEAD_HALL;   /* (ROOM's level, hotter) */
         v = x - hp + he;                                /* the low cut, its step's remainder kept */
         he = v & 31;
         hp += v >> 5;
@@ -477,7 +490,7 @@ static __attribute__((noinline)) void rev_hall(const int32_t *rev_in, int32_t *o
         b += HL_LEN[k] + 1u;
     }
     for (i = 0; i < HL_NC; i++) {                       /* back to 44.1 kHz, between samples */
-        int32_t mm = (hl.l[i] + hl.r[i]) * HL_OUT, ss = (hl.l[i] - hl.r[i]) * HL_OUT;
+        int32_t mm = (hl.l[i] + hl.r[i]) * HL_OUT >> REV_HEAD_HALL, ss = (hl.l[i] - hl.r[i]) * HL_OUT >> REV_HEAD_HALL;
         out[2u * i] += (mp + mm) >> 1;
         out[2u * i + 1u] += mm;
         rev_side[2u * i] = (sp + ss) >> 1;
