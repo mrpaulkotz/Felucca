@@ -2,6 +2,8 @@
 /* EQUATOR: renders of our screens (firmware/src/eq_ui.c) on tests/ui_test.c's stub display, buttons and knobs.
  *   eq_render OUTDIR      writes OUTDIR/<scene>.ppm (equator-fm/build-firmware.sh screens makes PNGs of them)
  * Each scene is driven through the controls, as on the FM-1. */
+#include <time.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <math.h>
 #define UI_TEST_NO_MAIN 1
@@ -1525,6 +1527,143 @@ int main(int argc, char **argv)
                     printf("  life %s %3u: pad gain %d..%d%%, track 2 pan %d..%d, peak %d rms %u; pushed %u, thinned %u, "
                            "answered %u, gave way %u, ghosts %u\n", a < 3u ? "mallet" : "perc  ", AMT[a], gmin * 100 / 32768, gmax * 100 / 32768,
                            pmin, pmax, pk, rms, eq_lstat[0], eq_lstat[1], eq_lstat[2], eq_lstat[3], eq_lstat[4]);
+                }
+            }
+            {                                              /* Fill: each kind's bar, then heard */
+                static int16_t wf[2u * 44100u * 8u];
+                uint32_t kd, pos, z, y;
+                const char *const KN2[2] = {"kit ", "perc"};
+                eqx.keys = 0;
+                for (kd = 0; kd < 4u; kd++) {
+                    uint32_t from;
+                    for (from = 0; from < 16u; from += 8u) {
+                        uint32_t kk;
+                        eqx.v[PX_FILL] = (int8_t)kd;
+                        eqx.held = (uint16_t)(1u << PX_FILL);
+                        eqx.fill_at = from;
+                        for (kk = 0; kk < 2u; kk++) {
+                            printf("  fill %-6s from %2u %s:", EQX_FILL[kd], from, KN2[kk]);
+                            for (pos = from; pos < 16u; pos++) {
+                                eq_step_t st;
+                                uint32_t l;
+                                eqp.tick = pos;
+                                eq_fill_step(kk ? K_PERC : K_DRUM, &st);
+                                printf(" ");
+                                for (l = 0; l < 6u; l++) {
+                                    uint32_t h = st.lane[l];
+                                    printf("%c", EQ_ROLL(h) ? "rRBFDZOSU"[EQ_ROLL(h)] : ".gxX"[EQ_LV(h)]);
+                                }
+                            }
+                            printf("\n");
+                        }
+                    }
+                    eqx.held = 0;
+                    {                                      /* heard: a bar of the groove, the fill from beat 3, a bar */
+                        char path[600];
+                        FILE *fw;
+                        eq_blocks(30000u);
+                        eq_play_start(1, 0, 0, 1);
+                        for (z = 0; z < 44100u * 8u / 32u; z++) {
+                            if (eqp.tick == 24u && !(eqx.keys >> PX_FILL & 1u) && z < 44100u * 6u / 32u)
+                                eqx.keys = (uint16_t)(1u << PX_FILL);
+                            if (eqp.tick >= 32u)
+                                eqx.keys = 0;
+                            mix_block(out, 32u);
+                            for (y = 0; y < 64u; y++) wf[64u * z + y] = (int16_t)clamp(out[y], -32768, 32767);
+                        }
+                        eq_play_stop();
+                        eqx.keys = 0;
+                        snprintf(path, sizeof path, "%s/../eq_sounds/fill_%u_%s.wav", out_dir, kd, EQX_FILL[kd]);
+                        fw = fopen(path, "wb");
+                        if (fw) {
+                            uint32_t d = sizeof wf, h[11] = {0x46464952u, 36u + d, 0x45564157u, 0x20746d66u, 16u,
+                                                             0x00020001u, 44100u, 44100u * 4u, 0x00100004u, 0x61746164u, d};
+                            fwrite(h, 4, 11, fw);
+                            fwrite(wf, 1, d, fw);
+                            fclose(fw);
+                        }
+                    }
+                }
+                eqx.v[PX_FILL] = 0;
+                eq_go(EQ_FX);                              /* the list, then Fill held */
+                eq.msg_t = 0;
+                eq_shot("66_fx_list_fill");
+                eq_hold(13u, 1);
+                eq_turn_host(EN_K4, 2);
+                eq.msg_t = 0;
+                eq_shot("67_fx_fill");
+                printf("  fill held: kind %d, held %04x\n", eqx_fill(), eqx.held);
+                eq_hold(13u, 0);
+                eqx.v[PX_FILL] = 0;
+                eq_go(EQ_SONG);
+            }
+            if (getenv("EQ_REV")) {                        /* (EQ_REV=1: how full the Hall's lines run, sends 40 / 100) */
+                uint32_t r, q, bl, ty;
+                for (ty = 0; ty < 3u; ty++)
+                for (r = 0; r < 2u; r++) {
+                    int32_t mx = 0, mxo = 0;
+                    uint64_t e2 = 0;
+                    uint32_t cnt = 0;
+                    for (q = 0; q < EQ_TRACKS; q++) eqs.mix[q][MX_REV] = r ? 100 : 40;
+                    eqs.bus[BUS_RSIZE] = 60;
+                    eqs.bus[BUS_RTYPE] = (int8_t)(ty == 0u ? 0 : ty == 1u ? 1 : 3);   /* Hall, Room, Spring */
+                    eq_mix_apply();
+                    eqx.keys = 0;
+                    eq_blocks(30000u);
+                    eq_play_start(1, 0, 0, 1);
+                    for (bl = 0; bl < 20000u; bl++) {
+                        uint32_t z;
+                        mix_block(out, 32u);
+                        for (z = 0; z < sizeof rev_comb / 2u; z++) {
+                            int32_t v = rev_comb[z] < 0 ? -rev_comb[z] : rev_comb[z];
+                            mx = v > mx ? v : mx;
+                            if (!(bl & 63u)) { e2 += (uint64_t)((int64_t)rev_comb[z] * rev_comb[z]); cnt++; }
+                        }
+                        for (z = 0; z < 64u; z++) { int32_t v = out[z] < 0 ? -out[z] : out[z]; mxo = v > mxo ? v : mxo; }
+                    }
+                    eq_play_stop();
+                    if (r == 0u) {                         /* (the mix with sends 40, written: two builds compared) */
+                        static int16_t w2[2u * 44100u * 4u];
+                        uint32_t z;
+                        char path[600];
+                        FILE *fw;
+                        eq_blocks(30000u);
+                        eq_play_start(1, 0, 0, 1);
+                        for (z = 0; z < 44100u * 4u / 32u; z++) {
+                            uint32_t y;
+                            mix_block(out, 32u);
+                            for (y = 0; y < 64u; y++) w2[64u * z + y] = (int16_t)clamp(out[y], -32768, 32767);
+                        }
+                        eq_play_stop();
+                        snprintf(path, sizeof path, "%s/../eq_sounds/rev_%u.raw", out_dir, ty);
+                        fw = fopen(path, "wb");
+                        if (fw) { fwrite(w2, 1, sizeof w2, fw); fclose(fw); }
+                    }
+                    {
+                        uint32_t ms = (uint32_t)(e2 / (cnt ? cnt : 1u)), rms = 0;
+                        while ((rms + 1u) * (rms + 1u) <= ms) rms++;
+                        printf("  %s lines, sends %u: peak %d rms %u (of 32767); mix peak %d\n", ty == 0u ? "hall  " : ty == 1u ? "room  " : "spring",
+                               r ? 100u : 40u, mx, rms, mxo);
+                    }
+                }
+                for (q = 0; q < EQ_TRACKS; q++) eqs.mix[q][MX_REV] = 0;
+                eqs.bus[BUS_RTYPE] = 0;
+                eq_mix_apply();
+            }
+            if (getenv("EQ_TIME")) {                       /* (EQ_TIME=1: the audio's cost, Life off and at 100) */
+                uint32_t r;
+                for (r = 0; r < 2u; r++) {
+                    struct timespec t0, t1;
+                    eqx.v[PX_LIFE] = 100;
+                    eqx.keys = r ? (uint16_t)(1u << PX_LIFE) : 0u;
+                    eq_blocks(30000u);
+                    eq_play_start(1, 0, 0, 1);
+                    clock_gettime(CLOCK_MONOTONIC, &t0);
+                    eq_blocks(200000u);
+                    clock_gettime(CLOCK_MONOTONIC, &t1);
+                    eq_play_stop();
+                    printf("  time: life %s: %.1f ns a block\n", r ? "100" : "off",
+                           ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / 200000.0);
                 }
             }
             eqx.keys = 0;

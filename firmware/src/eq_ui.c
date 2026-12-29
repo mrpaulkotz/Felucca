@@ -1460,12 +1460,12 @@ static void eq_input(void)
         eq.rec_t0 = 0;
         eq.rec_long = 0;
     }
-    {   /* the FX screen: white keys 1-12 hold the effects (any other screen: none held); key 13 Life, a tap on and a
-         * tap off (latched: it stays on on any screen) */
+    {   /* the FX screen: white keys 1-12 and 14 (Fill) hold the effects (any other screen: none held); key 13 Life,
+         * a tap on and a tap off (latched: it stays on on any screen) */
         uint32_t keys = 0, life = (eqx.keys >> PX_LIFE) & 1u;
         if (eq.scr == EQ_FX) {
-            for (k = 0; k < PX_LIFE; k++)
-                if ((fm1_in.notes >> EQ_WHITE[k]) & 1u) {
+            for (k = 0; k < PX_N; k++)
+                if (k != PX_LIFE && ((fm1_in.notes >> EQ_WHITE[k]) & 1u)) {
                     keys |= 1u << k;
                     if (!((eqx.keys >> k) & 1u))
                         eqx.last = (uint8_t)k;     /* (pressed now: (1) sets it) */
@@ -2356,9 +2356,9 @@ static void eq_draw_fx(void)
     uint32_t e, a = PX_N, b = PX_N, n = 0;
     char t[48], v[24];
     eq_bar();
-    for (e = 0; e < PX_LIFE; e++)                          /* the last pressed (b) and the one before it (a); Life, on,
+    for (e = 0; e < PX_N; e++)                             /* the last pressed (b) and the one before it (a); Life, on,
                                                             * shows in the list */
-        if ((eqx.held >> e) & 1u) {
+        if (e != PX_LIFE && ((eqx.held >> e) & 1u)) {
             n++;
             if (b == PX_N || eqx.ord[e] - eqx.ord[b] < 0x80000000u) {
                 a = b;

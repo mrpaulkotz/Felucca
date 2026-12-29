@@ -25,6 +25,8 @@ static uint32_t eqx_half(void);
 static int32_t eqx_drop(void);
 static int32_t eqx_tr(void);
 static int32_t eqx_life(void);
+static int32_t eqx_fill(void);
+static uint32_t eqx_fill_at(void);
 /* none, Ghost, Neutral, Accent. On our instruments (eq_eng.c's curve) Ghost is about 12 dB under Neutral and Accent
  * 6 dB over it (they were 50, 85, 120: -7 and +4.5 dB) */
 static const uint8_t EQ_VEL[4] = {0, 30, 78, 127};
@@ -274,6 +276,93 @@ static void eq_life_scan(uint32_t t, uint32_t p, uint32_t local, uint32_t *lv, u
     }
 }
 
+/* Fill (a performance effect, held): the kit and the Percussion play a fill in place of their steps, building to the
+ * next bar line: denser and louder through the bar's quarters (Ghost, Neutral, Neutral, Accent), and the last step
+ * lands on an accent. Pressed on beat 3 it is a half-bar fill; held over the bar line it starts again. Its small
+ * variations come from the step it began at, so a recorded fill plays the same again. Kinds (④):
+ *   0 Snare: the snare in 8ths, then 16ths; the kick on 1 and 3; the shaker keeps time, a low conga on the offbeat
+ *   1 Congas: the congas run down (high, high, low, low) in 8ths, then 16ths, a flam on the beats; the kick under it
+ *   2 Rolls: snare rolls on the 8ths (Ratchet, then Buzz), rim accents; the guiro swells on the beats
+ *   3 Break: near silence: the kick on 1, rim and wood-block calls here and there
+ * Every kind lands with the kick and the open hat (the kit), the high conga and the log (the Percussion).
+ * 1 and *o the step to play; 0 none (no Fill, or not a drum track) */
+static int eq_fill_step(uint32_t kind, eq_step_t *o)
+{
+    int32_t f = eqx_fill();
+    uint32_t bar = eq_spb(), pos, q, r, lv, kit = kind == K_DRUM;
+    if (f < 0 || (kind != K_DRUM && kind != K_PERC) || !bar)
+        return 0;
+    memset(o, 0, sizeof *o);
+    pos = eqp.tick % bar;
+    q = pos * 4u / bar;                                     /* the bar's quarter */
+    lv = q == 0u ? 1u : q < 3u ? 2u : 3u;
+    r = eqx_fill_at() * 2654435761u ^ eqp.tick * 40503u ^ kind * 977u;   /* this step's variation */
+    r ^= r >> 13;
+    r *= 0x5BD1E995u;
+    r ^= r >> 15;
+    if (pos + 1u == bar) {                                  /* the landing */
+        if (kit) {
+            o->lane[0] = EQ_HIT(3u, 0u, EQ_RT_DEF);
+            o->lane[4] = EQ_HIT(3u, 0u, EQ_RT_DEF);
+            if (f != 3)
+                o->lane[1] = EQ_HIT(3u, 0u, EQ_RT_DEF);
+        } else {
+            o->lane[0] = EQ_HIT(3u, f == 1 ? 3u : 0u, EQ_RT_DEF);
+            o->lane[5] = EQ_HIT(3u, 0u, EQ_RT_DEF);
+        }
+        return 1;
+    }
+    switch (f) {
+    case 0:                                                 /* Snare */
+        if (kit) {
+            if (!(pos & 1u) || (q >= 2u && (r & 7u)))
+                o->lane[1] = EQ_HIT(lv, 0u, EQ_RT_DEF);
+            if (pos % 8u == 0u)
+                o->lane[0] = EQ_HIT(2u, 0u, EQ_RT_DEF);
+        } else {
+            if (q < 3u)
+                o->lane[3] = EQ_HIT(1u, 0u, EQ_RT_DEF);
+            if (pos % 4u == 2u)
+                o->lane[1] = EQ_HIT(2u, 0u, EQ_RT_DEF);
+        }
+        break;
+    case 1:                                                 /* Congas */
+        if (kit) {
+            if (pos % 4u == 0u && q < 2u)
+                o->lane[0] = EQ_HIT(2u, 0u, EQ_RT_DEF);
+            else if ((r & 7u) == 0u)
+                o->lane[1] = EQ_HIT(1u, 0u, EQ_RT_DEF);
+        } else if (!(pos & 1u) || q >= 2u) {
+            o->lane[pos % 4u < 2u ? 0u : 1u] = EQ_HIT(lv, pos % 4u == 0u && q ? 3u : 0u, EQ_RT_DEF);
+        }
+        break;
+    case 2:                                                 /* Rolls */
+        if (kit) {
+            if (!(pos & 1u))
+                o->lane[1] = EQ_HIT(lv, q < 2u ? 1u : 5u, EQ_RT_DEF);
+            if (pos % 4u == 3u && q && (r & 1u))
+                o->lane[2] = EQ_HIT(3u, 0u, EQ_RT_DEF);
+        } else {
+            if (pos % 4u == 0u)
+                o->lane[2] = EQ_HIT(lv, 7u, EQ_RT_DEF);
+            else if (q >= 2u && (r & 3u) == 0u)
+                o->lane[3] = EQ_HIT(1u, 0u, EQ_RT_DEF);
+        }
+        break;
+    default:                                                /* Break */
+        if (kit) {
+            if (pos == 0u)
+                o->lane[0] = EQ_HIT(3u, 0u, EQ_RT_DEF);
+            else if ((pos & 1u) && (r % 5u) == 0u)
+                o->lane[2] = EQ_HIT(1u + (r >> 8 & 1u), 0u, EQ_RT_DEF);
+        } else if (pos % 3u == 0u && (r & 1u)) {
+            o->lane[4] = EQ_HIT(2u, 0u, EQ_RT_DEF);
+        }
+        break;
+    }
+    return 1;
+}
+
 /* track t's step: when it is due (its swing delays the odd steps), it plays. Drop (a performance effect) keeps only
  * 0 the kit, its kick; 1 the percussion; 2 the melodic tracks; 3 all but the kick and the organ (the bass) */
 static void eq_play_track(uint32_t t, uint32_t p, uint32_t local, uint32_t step)
@@ -281,6 +370,7 @@ static void eq_play_track(uint32_t t, uint32_t p, uint32_t local, uint32_t step)
     uint32_t slot = eqs.pseq[p][t], in = eqs.instr[t], i, l, sw, kind = EQ_INST[in].kind, sk, hit = 0;
     uint32_t olv = 0, okick = 0, oorg = 0, oprev = 0;
     uint8_t ch[6];
+    eq_step_t fstep;
     int32_t drop = eqx_drop(), life;
     const eq_seqh_t *h = &eq_seqh[slot];
     const eq_step_t *s;
@@ -296,7 +386,7 @@ static void eq_play_track(uint32_t t, uint32_t p, uint32_t local, uint32_t step)
     if ((drop == 0 && kind != K_DRUM) || (drop == 1 && kind != K_PERC) || (drop == 2 && !eq_inst_melodic(in)) ||
         (drop == 3 && kind == K_ORGAN))
         return;
-    s = &eq_steps[slot][i];
+    s = eq_fill_step(kind, &fstep) ? &fstep : &eq_steps[slot][i];   /* (Fill: its step in place of the written one) */
     sk = ((eqr.skip >> t) & 1u) && eqr.skip_at[t] == eqp.tick ? eqr.skipl[t] : 0u;   /* (recorded live: heard) */
     life = eqx_life();
     if (life)
