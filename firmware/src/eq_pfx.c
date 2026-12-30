@@ -622,14 +622,36 @@ static void eql_track(uint32_t t, int32_t *b, uint32_t n)
     eql.moved = 1;
 }
 
+/* Wash's level: every track thrown into the reverb at once can come out louder than the song was (how much depends
+ * on the song's sends and its reverb), so while Wash is in, the output is held to the dry mix's level as it was
+ * (before Wash's duck): both followed (~0.75 s), and when the output is over, its gain steps down (6 dB in ~0.2 s, to
+ * -12 dB at most); under, or Wash let go, it steps back up (half as fast). Never louder, never pumped by a hit */
+static struct { uint64_t ed, eo; int32_t g; } eqw = {0, 0, 32768};
+static inline uint32_t eqw_sq(int32_t x)            /* (x / 16)^2, below 2^31 */
+{
+    x = eq_clamp(x >> 4, -46340, 46340);
+    return (uint32_t)(x * x);
+}
+
 /* the master (eq_fx.c eq_master_fx): l / r the dry mix, wet the buses' return (summed in here: 0 after) */
 static void eq_pfx_master(int32_t *l, int32_t *r, int32_t *wet, uint32_t n)
 {
-    uint32_t h = eqx.held, i;
-    int32_t t;
+    uint32_t h = eqx.held, i, act;
+    int32_t t, g, g1, gs;
+    uint64_t ed = 0, eo = 0;
     eql_block(n);                                   /* Life: once a block */
     t = (h >> PX_WASH) & 1u ? 32768 - 24576 * eqx.v[PX_WASH] / 100 : 32768;   /* Wash: 1 - 0.75 x Size */
+    act = ((h >> PX_WASH) & 1u) || eqd.wd != 32768;
+    g = eqw.g;
+    if (act && eqw.eo > eqw.ed)
+        g1 = g > 8256 ? g - 64 : 8192;
+    else if (!act || eqw.eo < eqw.ed - (eqw.ed >> 4))
+        g1 = g < 32736 ? g + 32 : 32768;
+    else
+        g1 = g;
+    gs = n == 32u ? (g1 - g) >> 5 : (g1 - g) / (int32_t)n;
     for (i = 0; i < n; i++) {
+        ed += eqw_sq(l[i]) + (uint64_t)eqw_sq(r[i]);
         eqd.wd = eqx_glide(eqd.wd, t, XG30);
         if (eqd.wd != 32768) {
             l[i] = eqx_mul(l[i], eqd.wd);
@@ -638,7 +660,17 @@ static void eq_pfx_master(int32_t *l, int32_t *r, int32_t *wet, uint32_t n)
         l[i] += wet[i];
         r[i] += wet[i];
         wet[i] = 0;
+        if (g != 32768 || g1 != 32768) {
+            g += gs;
+            l[i] = eqx_mul(l[i], g);
+            r[i] = eqx_mul(r[i], g);
+        }
+        if (act)
+            eo += eqw_sq(l[i]) + (uint64_t)eqw_sq(r[i]);
     }
+    eqw.g = g1;
+    eqw.ed += (ed >> 10) - (eqw.ed >> 10);          /* (~0.75 s: a bar's swell, not a hit) */
+    eqw.eo = act ? eqw.eo + (eo >> 10) - (eqw.eo >> 10) : eqw.ed;
     if (((h >> PX_WOB) & 1u) || eqd.ws)
         eqx_wobble(l, r, n, (h >> PX_WOB) & 1u);
     if (((h >> PX_RADIO) & 1u) || eqd.rs)

@@ -1613,6 +1613,72 @@ int main(int argc, char **argv)
                 eqx.keys = 0;
                 eq_go(EQ_SONG);
             }
+            if (getenv("EQ_WASH")) {                       /* (EQ_WASH=1: the mix's level, Wash off / held, per type) */
+                uint32_t ty, w, bl, z;
+                for (ty = 0; ty < 5u; ty++)                /* (5: Hall at Size 0, no duck: the loudest Wash) */
+                for (w = 0; w < 2u; w++) {
+                    uint64_t e2 = 0;
+                    int32_t mx = 0, lpk = 0;
+                    eqs.bus[BUS_RTYPE] = (int8_t)(ty & 3u);
+                    eq_mix_apply();
+                    eqx.keys = 0;
+                    eqx.v[PX_WASH] = ty == 4u ? 0 : EQX_SET[PX_WASH].v;
+                    eq_blocks(30000u);
+                    eq_play_start(1, 0, 0, 1);
+                    eqx.keys = w ? (uint16_t)(1u << PX_WASH) : 0u;
+                    {
+                    char path[600];
+                    FILE *fw;
+                    snprintf(path, sizeof path, "%s/../eq_sounds/wash_%u_%u.raw", out_dir, ty, w);
+                    fw = fopen(path, "wb");
+                    for (bl = 0; bl < 8000u; bl++) {
+                        int16_t o16[64];
+                        mix_block(out, 32u);
+                        for (z = 0; z < 64u; z++) o16[z] = (int16_t)clamp(out[z], -32768, 32767);
+                        if (fw && bl >= 2000u) fwrite(o16, 2, 64, fw);
+                        for (z = 0; z < sizeof rev_comb / 2u; z++) {
+                            int32_t v = rev_comb[z] < 0 ? -rev_comb[z] : rev_comb[z];
+                            lpk = v > lpk ? v : lpk;
+                        }
+                        if (bl >= 2000u)
+                            for (z = 0; z < 64u; z++) {
+                                int32_t v = out[z] < 0 ? -out[z] : out[z];
+                                e2 += (uint64_t)((int64_t)out[z] * out[z]);
+                                mx = v > mx ? v : mx;
+                            }
+                    }
+                    if (fw) fclose(fw);
+                    }
+                    eq_play_stop();
+                    eqx.keys = 0;
+                    printf("  wash type %u %s: rms %.0f peak %d, the reverb's lines peak %d\n", ty, w ? "held" : "off ",
+                           sqrt((double)e2 / (6000.0 * 64.0)), mx, lpk);
+                }
+                {                                          /* the leveller: a dry 8000, a return of 12000 (too loud) */
+                    static int32_t L[32], R[32], W[32];
+                    uint32_t k, s, ph = 0;
+                    double eo = 0, edr = 0;
+                    eqx.v[PX_WASH] = 0;
+                    for (k = 0; k < 4000u; k++) {
+                        eqx.held = k < 3000u ? (uint16_t)(1u << PX_WASH) : 0u;
+                        for (s = 0; s < 32u; s++, ph++) {
+                            L[s] = R[s] = (int32_t)(8000.0 * sin(ph * 0.05));
+                            W[s] = (int32_t)(12000.0 * sin(ph * 0.031));
+                        }
+                        if (k >= 2000u && k < 3000u)
+                            for (s = 0; s < 32u; s++) edr += (double)L[s] * L[s];
+                        eq_pfx_master(L, R, W, 32u);
+                        if (k >= 2000u && k < 3000u)
+                            for (s = 0; s < 32u; s++) eo += (double)L[s] * L[s];
+                    }
+                    printf("  wash leveller: dry rms %.0f, unlevelled %.0f, out %.0f; gain after let go %d\n", sqrt(edr / 32000.0),
+                           sqrt(4000.0 * 4000.0 * 2.0 + 6000.0 * 6000.0 * 2.0), sqrt(eo / 32000.0), eqw.g);
+                    eqx.held = 0;
+                    eqx.v[PX_WASH] = EQX_SET[PX_WASH].v;
+                }
+                eqs.bus[BUS_RTYPE] = 0;
+                eq_mix_apply();
+            }
             if (getenv("EQ_REV")) {                        /* (EQ_REV=1: how full the Hall's lines run, sends 40 / 100) */
                 uint32_t r, q, bl, ty;
                 for (ty = 0; ty < 3u; ty++)

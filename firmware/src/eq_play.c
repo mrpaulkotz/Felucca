@@ -280,7 +280,8 @@ static void eq_life_scan(uint32_t t, uint32_t p, uint32_t local, uint32_t *lv, u
  * next bar line: denser and louder through the bar's quarters (Ghost, Neutral, Neutral, Accent), and the last step
  * lands on an accent. Pressed on beat 3 it is a half-bar fill; held over the bar line it starts again. Its small
  * variations come from the step it began at, so a recorded fill plays the same again. Kinds (④):
- *   0 Snare: the snare in 8ths, then 16ths; the kick on 1 and 3; the shaker keeps time, a low conga on the offbeat
+ *   0 Snare: the snare in 8ths, then accented 16ths from beat 3; the kick on the beats, the hat in soft 8ths; the shaker keeps time, a
+ *      low conga on the offbeat
  *   1 Congas: the congas run down (high, high, low, low) in 8ths, then 16ths, a flam on the beats; the kick under it
  *   2 Rolls: snare rolls, never softer than Neutral: Ratchets on the 8ths, then Swells into each 8th (Accent),
  *      then a Buzz on every 16th (a press roll to the line); rim accents; the guiro swells on the beats, then the
@@ -288,6 +289,8 @@ static void eq_life_scan(uint32_t t, uint32_t p, uint32_t local, uint32_t *lv, u
  *   3 Break: near silence: the kick on 1, rim and wood-block calls here and there
  * Every kind lands with the kick and the open hat (the kit), the high conga and the log (the Percussion).
  * 1 and *o the step to play; 0 none (no Fill, or not a drum track) */
+static const uint8_t EQ_FILL_G[4] = {100, 64, 58, 100};   /* each kind's level (%): about as loud as each other,
+                                                            * a little over the groove (measured, LUFS) */
 static int eq_fill_step(uint32_t kind, eq_step_t *o)
 {
     int32_t f = eqx_fill();
@@ -317,10 +320,12 @@ static int eq_fill_step(uint32_t kind, eq_step_t *o)
     switch (f) {
     case 0:                                                 /* Snare */
         if (kit) {
-            if (!(pos & 1u) || (q >= 2u && (r & 7u)))
-                o->lane[1] = EQ_HIT(lv, 0u, EQ_RT_DEF);
-            if (pos % 8u == 0u)
+            if (!(pos & 1u) || q >= 2u)                    /* (16ths from beat 3: an odd one now and then a ghost) */
+                o->lane[1] = EQ_HIT((pos & 1u) && !(r & 3u) ? 1u : q >= 2u ? 3u : 2u, 0u, EQ_RT_DEF);
+            if (pos % 4u == 0u)
                 o->lane[0] = EQ_HIT(2u, 0u, EQ_RT_DEF);
+            if (q < 3u && !(pos & 1u))
+                o->lane[3] = EQ_HIT(1u, 0u, EQ_RT_DEF);    /* the hat keeps time, softly */
         } else {
             if (q < 3u)
                 o->lane[3] = EQ_HIT(1u, 0u, EQ_RT_DEF);
@@ -447,7 +452,8 @@ static void eq_play_track(uint32_t t, uint32_t p, uint32_t local, uint32_t step)
             if (life && kind == K_PERC && lv == 3u && olv == 3u && eq_lchance(life, 60u))
                 lv = 2u, eq_lstat[3]++;                     /* Life: its accent gives way to another's */
             eq_rpit = (int8_t)EQ_PIT(s->lane[l]);          /* (its pitch) */
-            eq_roll(t, &EQ_LANE_NOTE[in][l], 1u, EQ_VEL[lv], EQ_ROLL(s->lane[l]), EQ_RT(s->lane[l]), step, step / 2u);
+            eq_roll(t, &EQ_LANE_NOTE[in][l], 1u, s == &fstep ? EQ_VEL[lv] * EQ_FILL_G[eqx_fill()] / 100u : EQ_VEL[lv],
+                    EQ_ROLL(s->lane[l]), EQ_RT(s->lane[l]), step, step / 2u);
             eq_rpit = 0;
             hit = 1;
         }
