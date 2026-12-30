@@ -282,7 +282,9 @@ static void eq_life_scan(uint32_t t, uint32_t p, uint32_t local, uint32_t *lv, u
  * variations come from the step it began at, so a recorded fill plays the same again. Kinds (④):
  *   0 Snare: the snare in 8ths, then 16ths; the kick on 1 and 3; the shaker keeps time, a low conga on the offbeat
  *   1 Congas: the congas run down (high, high, low, low) in 8ths, then 16ths, a flam on the beats; the kick under it
- *   2 Rolls: snare rolls on the 8ths (Ratchet, then Buzz), rim accents; the guiro swells on the beats
+ *   2 Rolls: snare rolls, never softer than Neutral: Ratchets on the 8ths, then Swells into each 8th (Accent),
+ *      then a Buzz on every 16th (a press roll to the line); rim accents; the guiro swells on the beats, then the
+ *      high conga ratchets on the 8ths
  *   3 Break: near silence: the kick on 1, rim and wood-block calls here and there
  * Every kind lands with the kick and the open hat (the kit), the high conga and the log (the Percussion).
  * 1 and *o the step to play; 0 none (no Fill, or not a drum track) */
@@ -336,17 +338,21 @@ static int eq_fill_step(uint32_t kind, eq_step_t *o)
             o->lane[pos % 4u < 2u ? 0u : 1u] = EQ_HIT(lv, pos % 4u == 0u && q ? 3u : 0u, EQ_RT_DEF);
         }
         break;
-    case 2:                                                 /* Rolls */
+    case 2:                                                 /* Rolls (roll times: EQ_RT4 0 half a step, 2 one) */
         if (kit) {
-            if (!(pos & 1u))
-                o->lane[1] = EQ_HIT(lv, q < 2u ? 1u : 5u, EQ_RT_DEF);
-            if (pos % 4u == 3u && q && (r & 1u))
+            if (q < 2u && !(pos & 1u))
+                o->lane[1] = EQ_HIT(2u, 1u, 2u);           /* Ratchet, Neutral */
+            else if (q == 2u && !(pos & 1u))
+                o->lane[1] = EQ_HIT(3u, 7u, 2u);           /* Swell over the 8th, Accent */
+            else if (q == 3u)
+                o->lane[1] = EQ_HIT(3u, 5u, 0u);           /* Buzz on every 16th, Accent */
+            if (pos % 4u == 3u && q && q < 3u && (r & 1u))
                 o->lane[2] = EQ_HIT(3u, 0u, EQ_RT_DEF);
         } else {
-            if (pos % 4u == 0u)
-                o->lane[2] = EQ_HIT(lv, 7u, EQ_RT_DEF);
-            else if (q >= 2u && (r & 3u) == 0u)
-                o->lane[3] = EQ_HIT(1u, 0u, EQ_RT_DEF);
+            if (q < 2u && pos % 4u == 0u)
+                o->lane[2] = EQ_HIT(2u, 7u, EQ_RT_DEF);    /* the guiro swells */
+            else if (q >= 2u && !(pos & 1u))
+                o->lane[0] = EQ_HIT(lv, 1u, 2u);           /* the high conga's ratchets */
         }
         break;
     default:                                                /* Break */
