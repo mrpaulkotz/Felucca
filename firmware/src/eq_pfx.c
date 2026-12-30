@@ -13,23 +13,24 @@
  * The chain (eq_fx.c eq_master_fx calls eq_pfx_master, then the Mixer's Master): the dry sound ducked (Wash) and the
  * buses' return -> Wobble -> Radio -> DJ filter -> Tremolo -> ducked with the Freeze loop added -> Tape stop.
  * Tape stop and Freeze share the ring: the last pressed plays. Each stage costs nothing while it is at rest.
- * Fill (key 14, held, as Beat repeat): the kit and the Percussion play a fill in place of their steps (eq_play.c
- * eq_fill_step), building to the next bar line; ④ its kind: Snare, Congas, Rolls, Break.
+ * Fill 1, 2, 3 (keys 14, 15, 16, held, as Beat repeat): the kit and the Percussion play a fill in place of their
+ * steps (eq_play.c eq_fill_step), building to the next bar line; ④ each one's kind: Snare, Congas, Rolls, Break (at
+ * first Snare, Congas, Rolls). Two held: the last pressed plays.
  * Life (key 13) is latched, not held: a tap on, a tap off (eq_ui.c), so it can run while you work elsewhere; its
  * amount (④) and its taps record as the others'. It makes the tracks a little ecosystem: their sounds move each
  * other (eql_track, on each track before its level, pan and sends) and their steps collide (eq_play.c eq_life_*). */
 
 enum { PX_TAPE, PX_REP, PX_ECHO, PX_WASH, PX_WOB, PX_RADIO, PX_DROP, PX_DJF, PX_TREM, PX_HALF, PX_FRZ, PX_TR, PX_LIFE,
-       PX_FILL, PX_N };
+       PX_FILL, PX_FILL2, PX_FILL3, PX_N };
 static const char *const EQX_NAME[PX_N] = {"Tape stop", "Beat repeat", "Echo throw", "Wash", "Wobble", "Radio",
                                            "Drop", "DJ filter", "Tremolo", "Half time", "Freeze", "Transpose", "Life",
-                                           "Fill"};
+                                           "Fill 1", "Fill 2", "Fill 3"};
 /* each setting's first value, range and step a click of (1) */
 /* (Drop: its four kinds, a click each) */
 static const struct { int8_t v, lo, hi, st; } EQX_SET[PX_N] = {
     {50, 0, 100, 2}, {50, 0, 100, 2}, {60, 0, 100, 2}, {70, 0, 100, 2}, {50, 0, 100, 2}, {50, 0, 100, 2},
     {1, 0, 3, 1}, {50, -100, 100, 5}, {50, 0, 100, 2}, {0, 0, 100, 2}, {6, 0, 47, 2}, {5, -12, 12, 1},
-    {40, 0, 100, 2}, {0, 0, 3, 1}};
+    {40, 0, 100, 2}, {0, 0, 3, 1}, {1, 0, 3, 1}, {2, 0, 3, 1}};   /* (the fills: Snare, Congas, Rolls) */
 static const char *const EQX_REP[4] = {"1/2", "1/4", "1/8", "1/16"};
 static const char *const EQX_DROP[4] = {"Kick only", "Perc only", "Melodic only", "No kick or bass"};
 static const char *const EQX_FILL[4] = {"Snare", "Congas", "Rolls", "Break"};   /* (Fill's kinds: eq_play.c) */
@@ -74,7 +75,14 @@ static uint32_t eqx_dropk(void) { int32_t v = eqx.v[PX_DROP]; return v > 3 ? eqx
 static int32_t eqx_drop(void) { return eqx_on(PX_DROP) ? (int32_t)eqx_dropk() : -1; }
 static int32_t eqx_tr(void) { return eqx_on(PX_TR) ? eqx.v[PX_TR] : 0; }
 static int32_t eqx_life(void) { return eqx_on(PX_LIFE) ? eqx.v[PX_LIFE] : 0; }   /* (the steps' collisions: 0 none) */
-static int32_t eqx_fill(void) { return eqx_on(PX_FILL) ? eq_clamp(eqx.v[PX_FILL], 0, 3) : -1; }   /* its kind, -1 none */
+static int32_t eqx_fill(void)                              /* the fill's kind (the last pressed of the three held), -1 none */
+{
+    uint32_t e, b = PX_N;
+    for (e = PX_FILL; e <= PX_FILL3; e++)
+        if (eqx_on(e) && (b == PX_N || eqx.ord[e] - eqx.ord[b] < 0x80000000u))
+            b = e;
+    return b == PX_N ? -1 : eq_clamp(eqx.v[b], 0, 3);
+}
 static uint32_t eqx_fill_at(void) { return eqx.fill_at; }
 /* the step to play at song step `tick` (Beat repeat: the last 1/2 .. 1/16 bar again; L a power of two, so the
  * unsigned difference is right before the anchor too) */
@@ -106,7 +114,9 @@ static void eqx_val(char *b, uint32_t e)
     case PX_WOB: str_cpy(b, "Depth ", 24); break;
     case PX_RADIO: str_cpy(b, v < 34 ? "Muffled" : v < 67 ? "Mid" : "Tinny", 24); return;
     case PX_DROP: str_cpy(b, EQX_DROP[eqx_dropk()], 24); return;
-    case PX_FILL: str_cpy(b, EQX_FILL[eq_clamp(v, 0, 3)], 24); return;
+    case PX_FILL:
+    case PX_FILL2:
+    case PX_FILL3: str_cpy(b, EQX_FILL[eq_clamp(v, 0, 3)], 24); return;
     case PX_DJF:
         if (!v) {
             str_cpy(b, "Off", 24);
@@ -692,7 +702,7 @@ static void eqx_block(void)
             eqx.last = (uint8_t)e;
             if (e == PX_REP)
                 eqx.rep_at = eqp.tick / eqx_rep_len() * eqx_rep_len();
-            else if (e == PX_FILL)
+            else if (e >= PX_FILL && e <= PX_FILL3)
                 eqx.fill_at = eqp.tick;
             else if (e == PX_FRZ) {
                 if (eqd.tape) {

@@ -1460,7 +1460,7 @@ static void eq_input(void)
         eq.rec_t0 = 0;
         eq.rec_long = 0;
     }
-    {   /* the FX screen: white keys 1-12 and 14 (Fill) hold the effects (any other screen: none held); key 13 Life,
+    {   /* the FX screen: white keys 1-12 and 14-16 (the fills) hold the effects (any other screen: none held); key 13 Life,
          * a tap on and a tap off (latched: it stays on on any screen) */
         uint32_t keys = 0, life = (eqx.keys >> PX_LIFE) & 1u;
         if (eq.scr == EQ_FX) {
@@ -2385,7 +2385,7 @@ static void eq_draw_fx(void)
     }
     eq_title("Performance FX");
     for (e = 0; e < PX_N; e++)
-        eq_text(e % 2u ? 131 : 13, 62 + (int32_t)(e / 2u) * 22, &AF_EQB, EQX_NAME[e],
+        eq_text(e % 2u ? 131 : 13, 58 + (int32_t)(e / 2u) * 19, &AF_EQB, EQX_NAME[e],   /* (8 rows) */
                 e == PX_LIFE && eqx_on(PX_LIFE) ? EQ_TEAL : EQ_W, 0);
     if (eqx_on(PX_LIFE)) {                                 /* Life on: ④ its amount */
         eqx_val(v, PX_LIFE);

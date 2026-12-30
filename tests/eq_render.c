@@ -1592,9 +1592,25 @@ int main(int argc, char **argv)
                 eq_turn_host(EN_K4, 2);
                 eq.msg_t = 0;
                 eq_shot("67_fx_fill");
-                printf("  fill held: kind %d, held %04x\n", eqx_fill(), eqx.held);
+                printf("  fill held: kind %d, held %04x", eqx_fill(), eqx.held);
                 eq_hold(13u, 0);
                 eqx.v[PX_FILL] = 0;
+                eq_hold(14u, 1);
+                printf("; key 15: kind %d", eqx_fill());
+                eq_hold(15u, 1);
+                printf("; then 16 too: kind %d", eqx_fill());
+                eq_hold(15u, 0);
+                printf("; 16 let go: kind %d", eqx_fill());
+                eq_hold(14u, 0);
+                printf("; none: %d\n", eqx_fill());
+                eqx.keys = (uint16_t)(1u << PX_LIFE);
+                eq_blocks(4u);
+                eq_go(EQ_FX);
+                eq.msg_t = 0;
+                eq.dirty = 1;
+                eq_frame_host();
+                eq_shot("68_fx_list_life");
+                eqx.keys = 0;
                 eq_go(EQ_SONG);
             }
             if (getenv("EQ_REV")) {                        /* (EQ_REV=1: how full the Hall's lines run, sends 40 / 100) */
